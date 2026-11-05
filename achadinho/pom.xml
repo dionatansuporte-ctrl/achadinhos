@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Robô das Ofertas em Java (pedido do usuário em 2026-11-05: a empresa não permite mais Node).
+  Tudo fica nesta pasta "achadinho": o Java 21 e o Maven portáteis em ferramentas\, o código em src\
+  e o programa pronto em alvo\achadinho.jar. Usa o mesmo PostgreSQL e as mesmas tabelas do sistema em Node.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.5.16</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>br.ofertasdahora</groupId>
+  <artifactId>achadinho</artifactId>
+  <version>1.0.0</version>
+  <name>Robô das Ofertas</name>
+
+  <properties>
+    <!-- Java 25: a biblioteca de WhatsApp nova (Cobalt 0.1.0) exige. A 0.0.10 (Java 21) não fazia mais login. -->
+    <java.version>25</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-mail</artifactId>
+    </dependency>
+    <!-- Só o bcrypt, para conferir as senhas já gravadas pelo sistema em Node. -->
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-crypto</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+    </dependency>
+    <!--
+      WhatsApp Web (aparelho pareado por QR code), no lugar do Baileys do Node.
+      Cobalt 0.1.0 do GitHub (commit cb9fbf1725, julho/2026), montada pelo JitPack: a 0.0.10 do Maven Central
+      (julho/2025) não completava mais o login com o WhatsApp de 2026 ("Socket failure at LOGIN").
+    -->
+    <dependency>
+      <groupId>com.github.Auties00.Cobalt</groupId>
+      <artifactId>cobalt-lib</artifactId>
+      <version>cb9fbf1725</version>
+      <exclusions>
+        <exclusion><groupId>org.slf4j</groupId><artifactId>slf4j-nop</artifactId></exclusion>
+      </exclusions>
+    </dependency>
+  </dependencies>
+
+  <repositories>
+    <repository>
+      <id>jitpack</id>
+      <url>https://jitpack.io</url>
+    </repository>
+  </repositories>
+
+  <build>
+    <directory>${project.basedir}/alvo</directory>
+    <finalName>achadinho</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <!-- Lancador: sem argumento é o vigia com ícone (OfertasDaHora.exe); com "&#45;&#45;sistema" sobe o sistema. -->
+          <mainClass>br.ofertasdahora.Lancador</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

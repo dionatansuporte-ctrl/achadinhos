@@ -1,0 +1,299 @@
+package br.ofertasdahora.ofertas;
+
+import br.ofertasdahora.cupons.Cupons;
+import br.ofertasdahora.db.Db;
+import br.ofertasdahora.lojas.Busca;
+import br.ofertasdahora.lojas.TituloChave;
+import br.ofertasdahora.util.Texto;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Executa uma automação: escolhe produtos, monta a mensagem e coloca os envios na fila.
+ * Repetição (qualquer automação do usuário, por grupo): mesmo anúncio só volta depois de repeatAfterDays (padrão 3;
+ * 0 = nunca); mesmo modelo em outro anúncio só volta depois de 2 h e com preço diferente; dois produtos do mesmo tipo
+ * não saem na mesma rodada nem em menos de 2 h enquanto houver outra coisa (só ordem, não bloqueia).
+ * Novos primeiro; repetidos completam a cota; sem nada, reenvia o mais antigo para não ficar sem envio.
+ */
+@Service
+public class Automacoes {
+    private static final int MAX_PAGINAS = 5;
+    public static final int REPETIR_APOS_DIAS = 3;
+    private static final long MODELO_MS = 2 * 3_600_000L;
+    private static final long TIPO_MS = 2 * 3_600_000L;
+    private static final long DIA = 86_400_000L;
+
+    private final Db db;
+    private final Busca busca;
+    private final Cupons cupons;
+    private final Limpeza limpeza;
+    private final Map<String, Object> travas = new ConcurrentHashMap<>();
+
+    public Automacoes(Db db, Busca busca, Cupons cupons, Limpeza limpeza) {
+        this.db = db; this.busca = busca; this.cupons = cupons; this.limpeza = limpeza;
+    }
+
+    public record Resultado(int jobs, int products, int skipped, String message) {}
+
+    /** Um envio já feito (ou na fila) para um grupo. t = Long.MAX_VALUE quando ainda está na fila. */
+    private record Enviado(List<String> words, String head, String key, long t, Double price, List<String> listing) {}
+    private record Tipo(List<String> words, String head) {}
+
+    private static Tipo tipoDe(Object title) { String s = title == null ? "" : String.valueOf(title); return new Tipo(TituloChave.palavras(s), TituloChave.cabeca(s)); }
+
+    private static boolean mesmoTipo(Tipo a, Tipo b) {
+        if (a.words.size() < 2 || b.words.size() < 2) return false;
+        double ov = TituloChave.sobreposicao(a.words, b.words);
+        return ov >= TituloChave.MESMO_TIPO || (!a.head.isEmpty() && a.head.equals(b.head) && ov >= 0.25);
+    }
+
+    private static boolean mesmoPreco(Double a, Double b) { return a != null && b != null && Math.abs(a - b) < 0.005; }
+
+    /** Uma rodada por automação de cada vez: "Testar 1 envio" junto com o agendador enfileirava em dobro. */
+    public Resultado roda(String automationId, boolean agendador, Integer perRun) {
+        Object trava = travas.computeIfAbsent(automationId, k -> new Object());
+        synchronized (trava) { return rodaAgora(automationId, agendador, perRun); }
+    }
+
+    private Resultado rodaAgora(String automationId, boolean agendador, Integer perRunOpt) {
+        Map<String, Object> a = db.um("SELECT * FROM \"Automation\" WHERE id = :p0", automationId).orElseThrow(() -> new IllegalStateException("Automação não encontrada."));
+        String userId = (String) a.get("userId");
+        Map<String, Object> schedule = Texto.mapa(a.get("scheduleJson"));
+        Map<String, Object> rules = Texto.mapa(a.get("rulesJson"));
+        List<String> picked = Texto.listaTexto(schedule.get("channelIds"));
+        // Canal do Telegram "automático" (configJson.allAutomations) recebe as ofertas de TODAS as automações.
+        List<Map<String, Object>> channels = picked.isEmpty()
+                ? db.lista("SELECT * FROM \"Channel\" WHERE \"userId\" = :p0 AND enabled", userId)
+                : db.lista("SELECT * FROM \"Channel\" WHERE \"userId\" = :p0 AND enabled AND (id IN (:p1) OR (type = 'TELEGRAM' AND (\"configJson\"->>'allAutomations') = 'true'))", userId, picked);
+        if (channels.isEmpty()) throw new IllegalStateException(picked.isEmpty() ? "Cadastre ao menos um canal." : "Os canais escolhidos nesta automação estão pausados ou foram excluídos.");
+        List<String> channelIds = channels.stream().map(c -> (String) c.get("id")).toList();
+
+        Double rad = Texto.numero(schedule.get("repeatAfterDays"));
+        int repeatAfterDays = rad != null && rad >= 0 ? rad.intValue() : REPETIR_APOS_DIAS;
+        long repeatAfterMs = repeatAfterDays * DIA;
+        long now = System.currentTimeMillis();
+
+        // Histórico que pode bloquear: na fila, ou criado dentro da janela (mínimo 30 dias para "novos primeiro" valer).
+        Long historyMs = repeatAfterDays == 0 ? null : Math.max(repeatAfterMs, 30 * DIA);
+        String sql = "SELECT j.\"productId\", j.\"channelId\", j.status, j.\"sentAt\", j.\"createdAt\", j.\"payloadJson\", p.\"externalId\", p.\"productUrl\", p.title, p.price "
+                + "FROM \"PromotionJob\" j LEFT JOIN \"Product\" p ON p.id = j.\"productId\" WHERE j.\"channelId\" IN (:p0) AND j.status IN ('PENDING','PROCESSING','SENT')";
+        List<Map<String, Object>> sentRows = historyMs == null ? db.lista(sql, channelIds)
+                : db.lista(sql + " AND (j.status IN ('PENDING','PROCESSING') OR j.\"createdAt\" >= :p1)", channelIds, Instant.ofEpochMilli(now - historyMs));
+
+        Map<String, Long> lastSent = new HashMap<>();
+        Map<String, List<Enviado>> titleHist = new HashMap<>();
+        class H {
+            List<String> listingKeys(Map<String, Object> p, String channelId) {
+                List<String> k = new ArrayList<>();
+                if (p.get("id") != null) k.add("p:" + p.get("id") + ":" + channelId);
+                if (p.get("externalId") != null) k.add("x:" + p.get("externalId") + ":" + channelId);
+                if (p.get("productUrl") != null) k.add("u:" + p.get("productUrl") + ":" + channelId);
+                return k;
+            }
+            void remember(Map<String, Object> p, String channelId, long t) {
+                List<String> listing = listingKeys(p, channelId);
+                for (String k : listing) lastSent.merge(k, t, Math::max);
+                List<String> words = TituloChave.palavras(Texto.str(p.get("title")));
+                if (words.isEmpty()) return;
+                titleHist.computeIfAbsent(channelId, k -> new ArrayList<>()).add(new Enviado(words, TituloChave.cabeca(Texto.str(p.get("title"))), String.join(" ", words), t, Texto.numero(p.get("price")), listing));
+            }
+            Long lastListing(Map<String, Object> p, String channelId) {
+                Long t = null;
+                for (String k : listingKeys(p, channelId)) { Long v = lastSent.get(k); if (v != null && (t == null || v > t)) t = v; }
+                return t;
+            }
+            Enviado lastModel(Map<String, Object> p, String channelId) {
+                List<String> words = TituloChave.palavras(Texto.str(p.get("title")));
+                if (words.isEmpty()) return null;
+                String key = String.join(" ", words);
+                List<String> mine = listingKeys(p, channelId);
+                Enviado best = null;
+                for (Enviado h : titleHist.getOrDefault(channelId, List.of())) {
+                    if (h.listing.stream().anyMatch(mine::contains)) continue;
+                    boolean same = h.key.equals(key) || (words.size() >= 3 && h.words.size() >= 3 && TituloChave.similaridade(words, h.words) >= TituloChave.MESMO_MODELO);
+                    if (same && (best == null || h.t > best.t)) best = h;
+                }
+                return best;
+            }
+            Long lastSentAt(Map<String, Object> p, String channelId) {
+                Long a = lastListing(p, channelId);
+                Enviado m = lastModel(p, channelId);
+                Long b = m == null ? null : m.t;
+                if (a == null) return b;
+                if (b == null) return a;
+                return Math.max(a, b);
+            }
+            boolean blockedAt(Long t) {
+                if (t == null) return false;
+                if (t == Long.MAX_VALUE || repeatAfterDays == 0) return true;
+                return now - t < repeatAfterMs;
+            }
+            boolean blockedListing(Map<String, Object> p, String c) { return blockedAt(lastListing(p, c)); }
+            boolean blockedModel(Map<String, Object> p, String c) {
+                Enviado h = lastModel(p, c);
+                if (h == null) return false;
+                if (h.t == Long.MAX_VALUE || now - h.t < MODELO_MS) return true;
+                return mesmoPreco(h.price, Texto.numero(p.get("price")));
+            }
+            boolean alreadySent(Map<String, Object> p, String c) { return blockedListing(p, c) || blockedModel(p, c); }
+            List<Map<String, Object>> pendingChannels(Map<String, Object> p) { return channels.stream().filter(c -> !alreadySent(p, (String) c.get("id"))).toList(); }
+            boolean blockedOnlyByModel(Map<String, Object> p) { return channels.stream().anyMatch(c -> !blockedListing(p, (String) c.get("id")) && blockedModel(p, (String) c.get("id"))); }
+            boolean isRepeat(Map<String, Object> p) { return pendingChannels(p).stream().allMatch(c -> lastSentAt(p, (String) c.get("id")) != null); }
+            long oldestSend(Map<String, Object> p) { long m = Long.MAX_VALUE; for (Map<String, Object> c : pendingChannels(p)) { Long t = lastSentAt(p, (String) c.get("id")); m = Math.min(m, t == null ? 0 : t); } return m; }
+            List<Map<String, Object>> sentChannels(Map<String, Object> p) { return channels.stream().filter(c -> { Long t = lastSentAt(p, (String) c.get("id")); return t != null && t != Long.MAX_VALUE; }).toList(); }
+        }
+        H h = new H();
+        for (Map<String, Object> r : sentRows) {
+            long t = "SENT".equals(r.get("status")) ? ((Instant) (r.get("sentAt") != null ? r.get("sentAt") : r.get("createdAt"))).toEpochMilli() : Long.MAX_VALUE;
+            Map<String, Object> payload = Texto.mapa(r.get("payloadJson"));
+            Map<String, Object> p = new HashMap<>();
+            p.put("id", r.get("productId")); p.put("externalId", r.get("externalId")); p.put("productUrl", r.get("productUrl"));
+            p.put("title", r.get("title") != null ? r.get("title") : payload.get("title"));
+            p.put("price", payload.get("price") != null ? payload.get("price") : r.get("price"));
+            h.remember(p, (String) r.get("channelId"), t);
+        }
+
+        // Variedade: só os grupos escolhidos na automação (o Telegram automático recebe de todas e deixaria tudo "repetido").
+        List<Map<String, Object>> varietyChannels = picked.isEmpty() ? channels : channels.stream().filter(c -> picked.contains((String) c.get("id"))).toList();
+        Map<String, List<Tipo>> chosenKinds = new HashMap<>();
+        int[] heldForVariety = {0}, fillers = {0};
+        java.util.function.BiPredicate<Tipo, String> sameKindRecently = (k, channelId) -> {
+            if (chosenKinds.getOrDefault(channelId, List.of()).stream().anyMatch(c -> mesmoTipo(k, c))) return true;
+            return titleHist.getOrDefault(channelId, List.of()).stream().anyMatch(x -> (x.t == Long.MAX_VALUE || now - x.t < TIPO_MS) && mesmoTipo(k, new Tipo(x.words, x.head)));
+        };
+        java.util.function.BiFunction<List<Map<String, Object>>, Integer, List<Map<String, Object>>> pickVaried = (list, n) -> {
+            List<Map<String, Object>> out = new ArrayList<>(), rest = new ArrayList<>();
+            for (Map<String, Object> p : list) {
+                if (out.size() >= n) break;
+                Tipo k = tipoDe(p.get("title"));
+                if (varietyChannels.stream().anyMatch(c -> sameKindRecently.test(k, (String) c.get("id")))) { rest.add(p); continue; }
+                out.add(p);
+                for (Map<String, Object> c : varietyChannels) chosenKinds.computeIfAbsent((String) c.get("id"), x -> new ArrayList<>()).add(k);
+            }
+            List<Map<String, Object>> extra = rest.subList(0, Math.min(rest.size(), n - out.size()));
+            fillers[0] += extra.size();
+            heldForVariety[0] += rest.size() - extra.size();
+            out.addAll(extra);
+            return out;
+        };
+
+        Integer perRun = perRunOpt != null ? perRunOpt : agendador ? (Texto.positivo(schedule.get("perRun")) == null ? 1 : Texto.positivo(schedule.get("perRun")).intValue()) : null;
+        int wanted = perRun == null ? Integer.MAX_VALUE : perRun;
+
+        List<Map<String, Object>> fresh = new ArrayList<>(), repeats = new ArrayList<>(), recent = new ArrayList<>();
+        int[] skipped = {0}, skippedModel = {0};
+        java.util.function.Consumer<Map<String, Object>> consider = p -> {
+            if (!passaRegras(p, rules)) return;
+            if (h.pendingChannels(p).isEmpty()) { skipped[0]++; if (h.blockedOnlyByModel(p)) skippedModel[0]++; recent.add(p); return; }
+            (h.isRepeat(p) ? repeats : fresh).add(p);
+        };
+        java.util.function.Supplier<String> modelNote = () -> skippedModel[0] > 0 ? " (" + skippedModel[0] + " do mesmo modelo em outro anúncio: menos de 2 h ou mesmo preço)" : "";
+
+        if (Busca.temBusca(rules)) {
+            Set<String> seen = new HashSet<>();
+            Map<String, Object> rule = new HashMap<>(Texto.mapa(rules.get("shopeeSearch")));
+            Double minDiscount = Texto.numero(rules.get("minDiscount"));
+            if (minDiscount != null) rule.put("minDiscount", minDiscount.intValue()); else rule.remove("minDiscount");
+            // Rodízio de termos: o nº de rodadas anteriores diz qual bloco de termos usar agora.
+            rule.put("keywordCursor", limpeza.rodadas(automationId));
+            for (int page = 1; page <= MAX_PAGINAS && fresh.size() < wanted; page++) {
+                List<Map<String, Object>> found;
+                try { found = busca.sincroniza(userId, rule, (String) a.get("listId"), page); }
+                catch (RuntimeException e) {
+                    log(automationId, "SEARCH", "ERROR", Busca.nomeLojas(rule) + ": " + e.getMessage());
+                    throw e;
+                }
+                if (found.isEmpty()) break;
+                List<Map<String, Object>> novos = found.stream().filter(p -> seen.add((String) p.get("id"))).toList();
+                if (novos.isEmpty()) break;
+                novos.forEach(consider);
+            }
+            log(automationId, "SEARCH", "OK", Busca.nomeLojas(rule) + ": " + fresh.size() + " produto(s) novos" + (repeats.isEmpty() ? "" : " + " + repeats.size() + " liberado(s) para repetir")
+                    + " para \"" + Busca.descreve(rule) + "\"" + (skipped[0] > 0 ? ", " + skipped[0] + " já enviados ignorados" + modelNote.get() : "") + ".");
+        } else {
+            List<Map<String, Object>> products = a.get("listId") != null
+                    ? db.lista("SELECT p.* FROM \"ListProduct\" lp JOIN \"Product\" p ON p.id = lp.\"productId\" WHERE lp.\"listId\" = :p0 AND p.active", a.get("listId"))
+                    : db.lista("SELECT p.* FROM \"Product\" p JOIN \"AffiliateAccount\" acc ON acc.id = p.\"accountId\" WHERE acc.\"userId\" = :p0 AND p.active ORDER BY p.\"createdAt\" DESC", userId);
+            products.forEach(consider);
+        }
+
+        repeats.sort(Comparator.comparingLong(h::oldestSend));
+        List<Map<String, Object>> chosen = new ArrayList<>(pickVaried.apply(fresh, wanted));
+        if (chosen.size() < wanted) chosen.addAll(pickVaried.apply(repeats, wanted - chosen.size()));
+        Set<Map<String, Object>> forced = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (chosen.isEmpty() && repeatAfterDays > 0) {
+            java.util.function.ToLongFunction<Map<String, Object>> lastAny = p -> h.sentChannels(p).stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
+            recent.stream().filter(p -> !h.sentChannels(p).isEmpty()).sorted(Comparator.comparingLong(lastAny)).limit(perRun == null ? 1 : perRun).forEach(p -> { forced.add(p); chosen.add(p); });
+        }
+        int repeated = (int) chosen.stream().filter(h::isRepeat).count();
+        List<Map<String, Object>> coupons = chosen.isEmpty() ? List.of() : cupons.paraProdutos(userId);
+        int jobs = 0;
+        boolean asCard = "card".equals(rules.get("messageFormat"));
+        for (Map<String, Object> p : chosen) {
+            Modelo.Produto offer = new Modelo.Produto();
+            offer.title = Texto.str(p.get("title"));
+            offer.price = Texto.numero(p.get("price")); offer.oldPrice = Texto.numero(p.get("oldPrice"));
+            Double dp = Texto.positivo(p.get("discountPercent")); offer.discountPercent = dp == null ? null : dp.intValue();
+            offer.couponText = p.get("couponText") != null ? Texto.str(p.get("couponText")) : Cupons.escolhe(coupons, Texto.str(p.get("marketplace")), offer.price);
+            offer.affiliateUrl = Texto.str(p.get("affiliateUrl")); offer.marketplace = Texto.str(p.get("marketplace"));
+            String template = Texto.vazio(Texto.str(a.get("template"))) ? Modelo.padrao() : Texto.str(a.get("template"));
+            String text = Modelo.renderiza(template, offer);
+            Map<String, Object> card = asCard ? Modelo.cartao(offer, Texto.str(p.get("imageUrl"))) : null;
+            for (Map<String, Object> c : forced.contains(p) ? h.sentChannels(p) : h.pendingChannels(p)) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("title", p.get("title")); payload.put("text", text); payload.put("affiliateUrl", p.get("affiliateUrl")); payload.put("imageUrl", p.get("imageUrl"));
+                payload.put("price", offer.price); // para a regra "mesmo modelo só volta com preço diferente"
+                if (card != null) payload.put("card", card);
+                db.insere("PromotionJob", ProdutosMapa.de("automationId", automationId, "productId", p.get("id"), "channelId", c.get("id"), "scheduledAt", Instant.now(), "status", "PENDING", "payloadJson", payload, "createdAt", Instant.now()));
+                h.remember(p, (String) c.get("id"), Long.MAX_VALUE);
+                jobs++;
+            }
+        }
+        String repeatNote = repeatAfterDays > 0 ? "há menos de " + repeatAfterDays + " dia(s)" : "antes (repetição desligada)";
+        String varietyNote = heldForVariety[0] > 0 ? " " + heldForVariety[0] + " produto(s) do mesmo tipo de algo enviado há menos de 2 h ficaram para depois." : "";
+        String fillerNote = fillers[0] > 0 ? " " + fillers[0] + " produto(s) do mesmo tipo de algo recente saíram mesmo assim, por faltar variedade." : "";
+        String message = jobs > 0 && !forced.isEmpty()
+                ? "Nada novo na busca: para não ficar sem envio, " + forced.size() + " produto(s) enviado(s) há mais tempo saíram de novo, com dados atualizados → " + jobs + " envio(s)."
+                : jobs > 0
+                ? chosen.size() + " produto(s) → " + jobs + " envio(s) em " + channels.size() + " grupo(s)." + (repeated > 0 ? " " + repeated + " repetido(s) após " + repeatAfterDays + " dia(s), com dados atualizados." : "")
+                  + (skipped[0] > 0 ? " " + skipped[0] + " produto(s) enviados " + repeatNote + " foram pulados" + modelNote.get() + "." : "") + varietyNote + fillerNote
+                : skipped[0] > 0 ? "Nada novo: todos os " + skipped[0] + " produto(s) encontrados já foram enviados " + repeatNote + " para esses grupos" + modelNote.get() + "."
+                : "Nenhum produto atende às regras desta automação.";
+        log(automationId, agendador ? "RUN" : "GENERATE_JOBS", "OK", message);
+        return new Resultado(jobs, chosen.size(), skipped[0], message);
+    }
+
+    /** Regras simples da automação: loja, desconto mínimo, preço máximo, palavras no título. */
+    static boolean passaRegras(Map<String, Object> p, Map<String, Object> rules) {
+        String m = Texto.str(rules.get("marketplace"));
+        if (m != null && !m.isEmpty() && !"TODOS".equals(m) && !m.equals(p.get("marketplace"))) return false;
+        Double minDiscount = Texto.numero(rules.get("minDiscount"));
+        Double disc = Texto.numero(p.get("discountPercent"));
+        if (minDiscount != null && (disc == null ? 0 : disc) < minDiscount) return false;
+        Double maxPrice = Texto.numero(rules.get("maxPrice"));
+        Double price = Texto.numero(p.get("price"));
+        if (maxPrice != null && price != null && price > maxPrice) return false;
+        List<String> kws = Texto.listaTexto(rules.get("keywords"));
+        if (!kws.isEmpty()) {
+            String t = String.valueOf(p.get("title")).toLowerCase();
+            if (kws.stream().noneMatch(k -> t.contains(k.toLowerCase()))) return false;
+        }
+        return true;
+    }
+
+    public void log(String automationId, String action, String status, String message) {
+        db.insere("AutomationLog", ProdutosMapa.de("automationId", automationId, "action", action, "status", status, "message", message, "createdAt", Instant.now()));
+    }
+
+    /** Map com pares chave/valor aceitando null. */
+    static final class ProdutosMapa {
+        static Map<String, Object> de(Object... kv) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+            return m;
+        }
+    }
+}

@@ -34,7 +34,19 @@ if not exist "%PGDATA%\PG_VERSION" (
   "%PGBIN%\initdb.exe" -D "%PGDATA%" -U postgres --pwfile="%TEMP%\ofertasdahora-pgpw.txt" -A scram-sha-256 -E UTF8 --locale=C --locale-provider=icu --icu-locale=pt-BR >> "%ROOT%\logs\postgres.log" 2>&1
   del "%TEMP%\ofertasdahora-pgpw.txt" >nul 2>&1
   if errorlevel 1 (echo   ERRO ao criar o banco. Veja logs\postgres.log & exit /b 1)
-  powershell -NoProfile -Command "(Get-Content '%PGDATA%\postgresql.conf') -replace '^#?port = .*','port = 5432' -replace '^#?listen_addresses = .*','listen_addresses = ''localhost''' -replace '^#?logging_collector = .*','logging_collector = on' -replace '^#?log_directory = .*','log_directory = ''log''' | Set-Content '%PGDATA%\postgresql.conf'"
+  powershell -NoProfile -Command "(Get-Content '%PGDATA%\postgresql.conf') -replace '^#?port = .*','port = 5432' -replace '^#?listen_addresses = .*','listen_addresses = ''localhost''' | Set-Content '%PGDATA%\postgresql.conf'"
+  REM Enxuto (2026-11-05): banco pequeno e um so sistema usando. Sem io_worker, sem replicacao, sem coletor de log
+  REM (o log vai para logs\postgres.log pelo pg_ctl -l) e poucas conexoes: de 18 processos para uns 8.
+  > "%PGDATA%\postgresql.auto.conf" (
+    echo io_method = 'sync'
+    echo max_logical_replication_workers = '0'
+    echo logging_collector = 'off'
+    echo max_connections = '20'
+    echo shared_buffers = '32MB'
+    echo max_worker_processes = '2'
+    echo max_parallel_workers = '0'
+    echo max_parallel_workers_per_gather = '0'
+  )
 )
 "%PGBIN%\pg_isready.exe" -h localhost -p 5432 >nul 2>&1
 if not errorlevel 1 (echo   PostgreSQL ja estava ligado. & exit /b 0)

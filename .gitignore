@@ -16,3 +16,8 @@ apps/api/.cache/
 apps/api/.db-secret
 apps/api/.db-secret.novo
 .wa-debug
+achadinho/ferramentas/
+achadinho/alvo/
+achadinho/.env
+achadinho/dados/
+achadinho/OfertasDaHora.exe

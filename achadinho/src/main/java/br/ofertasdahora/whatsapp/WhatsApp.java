@@ -1,0 +1,718 @@
+package br.ofertasdahora.whatsapp;
+
+import br.ofertasdahora.config.DotEnv;
+import br.ofertasdahora.db.Db;
+import br.ofertasdahora.util.Http;
+import br.ofertasdahora.util.Texto;
+import com.github.auties00.cobalt.client.linked.LinkedWhatsAppClient;
+import com.github.auties00.cobalt.wire.core.jid.Jid;
+import com.github.auties00.cobalt.wire.core.message.MessageInfo;
+import com.github.auties00.cobalt.wire.linked.chat.ChatMessageInfo;
+import com.github.auties00.cobalt.wire.linked.chat.group.*;
+import com.github.auties00.cobalt.wire.linked.contact.ContactEditBuilder;
+import com.github.auties00.cobalt.wire.linked.message.LinkedMessageContainer;
+import com.github.auties00.cobalt.wire.linked.message.media.ImageMessage;
+import com.github.auties00.cobalt.wire.linked.message.media.ImageMessageBuilder;
+import com.github.auties00.cobalt.wire.linked.message.text.ExtendedTextMessage;
+import com.github.auties00.cobalt.wire.linked.message.text.ExtendedTextMessageBuilder;
+import com.github.auties00.cobalt.wire.linked.newsletter.Newsletter;
+import com.github.auties00.cobalt.wire.linked.newsletter.NewsletterViewerRole;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * Os números de WhatsApp do robô (principal, n2..n4 e o descartável) e tudo que se faz com eles:
+ * grupos, envio de ofertas, canais do WhatsApp, membros, convites.
+ * Grupo sai pelo número que está nele; privado responde pelo número que recebeu. O descartável só adiciona contatos.
+ */
+@Service
+public class WhatsApp {
+    private static final Logger log = LoggerFactory.getLogger("whatsapp");
+    public static final String PRINCIPAL = "principal";
+    public static final String DESCARTAVEL = "descartavel";
+    public static final String NAO_CONECTADO = "WhatsApp não conectado. Escaneie o QR code em Canais.";
+    public static final int MAX_NUMEROS = 4;
+
+    private final Db db;
+    private final Path base = DotEnv.raiz().resolve("dados/whatsapp-v2").normalize();
+    private final Path arquivoContatos = base.resolve("contatos.json");
+    private final ScheduledExecutorService agenda = Executors.newScheduledThreadPool(2, r -> { Thread t = new Thread(r, "whatsapp"); t.setDaemon(true); return t; });
+    private final Map<String, WaSessao> sessoes = new ConcurrentHashMap<>();
+    /** Por qual número cada contato falou por último (a resposta sai pelo mesmo). */
+    private final Map<String, String> ultimaSessao = new ConcurrentHashMap<>();
+    private final Map<String, String> nomesGrupos = new ConcurrentHashMap<>();
+    private final List<Consumer<Recebida>> ouvintesMensagem = new CopyOnWriteArrayList<>();
+    private final List<Consumer<Movimento>> ouvintesGrupo = new CopyOnWriteArrayList<>();
+    private volatile ScheduledFuture<?> gravaContatos;
+
+    public WhatsApp(Db db) {
+        this.db = db;
+        sessao(PRINCIPAL);
+        sessao(DESCARTAVEL);
+        try (Stream<Path> s = Files.isDirectory(base) ? Files.list(base) : Stream.empty()) {
+            for (Path p : s.toList()) { String n = p.getFileName().toString(); if (n.matches("n\\d+")) sessao(n); }
+        } catch (Exception ignorado) { }
+        try {
+            if (Files.isRegularFile(arquivoContatos)) Texto.mapa(Http.JSON.readValue(Files.readString(arquivoContatos), Object.class)).forEach((k, v) -> ultimaSessao.put(k, String.valueOf(v)));
+        } catch (Exception ignorado) { }
+        // A pasta da biblioteca antiga (0.0.10) não serve na nova: as sessões de lá não abrem mais.
+        WaSessao.apaga(DotEnv.raiz().resolve("dados/whatsapp").normalize());
+    }
+
+    /** Mensagem enviada sem confirmação do WhatsApp dentro do prazo: pode ter saído (não reenviar). */
+    public static class SemConfirmacao extends Exception {
+        public SemConfirmacao(String m) { super(m); }
+    }
+
+    /** Envio com prazo: tempo esgotado vira SemConfirmacao (a mensagem pode ter saído). */
+    private static void enviaComPrazo(Callable<?> f, int seg) throws Exception {
+        try { comPrazo(f, seg); }
+        catch (IllegalStateException e) {
+            if (String.valueOf(e.getMessage()).contains("não respondeu a tempo")) throw new SemConfirmacao(e.getMessage());
+            throw e;
+        }
+    }
+
+    /** As chamadas da biblioteca esperam a resposta do WhatsApp: aqui com prazo, para nada ficar travado. */
+    static <T> T comPrazo(Callable<T> f, int seg) throws Exception {
+        CompletableFuture<T> cf = new CompletableFuture<>();
+        Thread t = Thread.startVirtualThread(() -> { try { cf.complete(f.call()); } catch (Throwable e) { cf.completeExceptionally(e); } });
+        try { return cf.get(seg, TimeUnit.SECONDS); }
+        catch (ExecutionException e) { throw e.getCause() instanceof Exception x ? x : new IllegalStateException(e.getCause()); }
+        catch (TimeoutException e) { t.interrupt(); throw new IllegalStateException("O WhatsApp não respondeu a tempo."); }
+    }
+
+    private WaSessao sessao(String id) { return sessoes.computeIfAbsent(id, k -> new WaSessao(k, base, this, agenda)); }
+
+    private static int ordem(String id) { return PRINCIPAL.equals(id) ? -1 : DESCARTAVEL.equals(id) ? Integer.MAX_VALUE : Integer.parseInt(id.substring(1)); }
+
+    private List<WaSessao> ordenadas() { return sessoes.values().stream().sorted(Comparator.comparingInt(s -> ordem(s.id))).toList(); }
+
+    /** Os que mandam ofertas e atendem clientes (o descartável fica de fora). */
+    private List<WaSessao> servico() { return ordenadas().stream().filter(s -> !s.descartavel()).toList(); }
+
+    private List<WaSessao> conectadas() { return ordenadas().stream().filter(s -> "connected".equals(s.status)).toList(); }
+
+    /**
+     * Pausa de segurança: com o arquivo dados\whatsapp-v2\PAUSADO, o sistema não reconecta o WhatsApp sozinho
+     * (a parte nativa da biblioteca derrubou o Java inteiro em 2026-11-05; assim o painel continua no ar).
+     */
+    public boolean pausado() { return Files.exists(base.resolve("PAUSADO")); }
+
+    /** Ao ligar o sistema: reconecta os números que já estavam pareados. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void reconectaSalvas() {
+        if (pausado()) { log.warn("[whatsapp] em pausa (arquivo dados\\whatsapp-v2\\PAUSADO): não reconecto sozinho."); return; }
+        for (WaSessao s : ordenadas()) if (s.temSessao()) s.conecta();
+    }
+
+    /** Vigia: desconectado com sessão salva e sem nova tentativa marcada reconecta. */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 90_000)
+    public void vigia() {
+        if (pausado()) return;
+        for (WaSessao s : sessoes.values()) {
+            if (!s.manualLogout && "disconnected".equals(s.status) && s.temSessao()) { s.log("Estava desconectado com a sessão salva; reconectando."); s.conecta(); }
+        }
+    }
+
+    // ---------- estado e números ----------
+
+    public List<Map<String, Object>> estados() { return ordenadas().stream().map(WaSessao::estado).toList(); }
+
+    public Map<String, Object> estado(String id) {
+        WaSessao s = sessoes.get(id);
+        return s != null ? s.estado() : new WaSessao(id, base, this, agenda).estado();
+    }
+
+    public boolean existe(String id) { return sessoes.containsKey(id); }
+
+    public boolean algumConectado() { return servico().stream().anyMatch(s -> "connected".equals(s.status)); }
+
+    public void conecta(String id) {
+        if (pausado()) {
+            sessao(id).lastError = "O WhatsApp está em pausa para manutenção (o robô está sendo ajustado). Volta em breve.";
+            return;
+        }
+        sessao(id).conecta();
+    }
+
+    /** Mais um número: reaproveita um extra sem pareamento ou cria n2, n3... e já começa a gerar o QR. */
+    public String novoNumero() {
+        Optional<WaSessao> livre = servico().stream().filter(s -> !s.principal() && "disconnected".equals(s.status) && !s.temSessao()).findFirst();
+        if (servico().size() >= MAX_NUMEROS && livre.isEmpty()) throw new IllegalStateException("Já são " + MAX_NUMEROS + " números, o máximo. Desconecte algum antes de adicionar outro.");
+        String id = livre.map(s -> s.id).orElse(null);
+        if (id == null) { int n = 2; while (sessoes.containsKey("n" + n)) n++; id = "n" + n; }
+        conecta(id);
+        return id;
+    }
+
+    public void defineNome(String id, String nome) throws Exception { sessao(id).defineNome(nome); }
+
+    /** Desconecta. Principal e descartável continuam na lista; um extra some. */
+    public void sai(String id) {
+        WaSessao s = sessoes.get(id);
+        if (s == null) return;
+        s.sai(true);
+        if (!PRINCIPAL.equals(id) && !DESCARTAVEL.equals(id)) sessoes.remove(id);
+    }
+
+    WaSessao outraComONumero(WaSessao eu) {
+        return sessoes.values().stream().filter(o -> o != eu && o.meId != null && o.meId.equals(eu.meId) && "connected".equals(o.status)).findFirst().orElse(null);
+    }
+
+    /** Números conectados que estão no grupo. */
+    public List<String> sessoesDoGrupo(String groupId) { return conectadas().stream().filter(s -> s.grupos.contains(groupId)).map(s -> s.id).toList(); }
+
+    // ---------- roteamento ----------
+
+    /**
+     * Por qual número falar: grupo → um conectado que está nele; contato → o número pelo qual falou por último.
+     * Se o número certo estiver fora do ar, devolve ele mesmo (o envio espera ele voltar). O descartável nunca é escolhido aqui.
+     */
+    public WaSessao paraJid(String jid) {
+        List<WaSessao> all = servico();
+        List<WaSessao> on = all.stream().filter(s -> "connected".equals(s.status)).toList();
+        if (jid.endsWith("@g.us")) {
+            WaSessao hit = on.stream().filter(s -> s.grupos.contains(jid)).findFirst().orElse(null);
+            if (hit == null && !on.isEmpty()) {
+                for (WaSessao s : on) if (System.currentTimeMillis() - s.gruposEm > 60_000) { try { atualizaGrupos(s); } catch (RuntimeException ignorado) { } }
+                hit = on.stream().filter(s -> s.grupos.contains(jid)).findFirst().orElse(null);
+            }
+            if (hit == null) hit = all.stream().filter(s -> s.grupos.contains(jid)).findFirst().orElse(null);
+            if (hit != null) return hit;
+        } else {
+            String last = ultimaSessao.get(jid);
+            if (last != null && sessoes.containsKey(last)) return sessoes.get(last);
+        }
+        WaSessao p = sessoes.get(PRINCIPAL);
+        return "connected".equals(p.status) || on.isEmpty() ? p : on.get(0);
+    }
+
+    private WaSessao via(String jid, String via) {
+        if (via == null) return paraJid(jid);
+        WaSessao s = sessoes.get(via);
+        if (s == null) throw new IllegalStateException("Esse número não está mais na lista. Escolha outro em Canais.");
+        return s;
+    }
+
+    void lembra(String jid, String sessao) {
+        if (sessao.equals(ultimaSessao.put(jid, sessao))) return;
+        if (gravaContatos == null || gravaContatos.isDone()) gravaContatos = agenda.schedule(() -> {
+            try { Files.createDirectories(base); Path tmp = arquivoContatos.resolveSibling("contatos.json.tmp"); Files.writeString(tmp, Http.JSON.writeValueAsString(ultimaSessao)); Files.move(tmp, arquivoContatos, java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+            catch (Exception ignorado) { }
+        }, 5, TimeUnit.SECONDS);
+    }
+
+    // ---------- grupos ----------
+
+    public record Grupo(String id, String name, int participants, String session, List<String> sessions, List<String> admins) {}
+
+    private final Map<String, Object[]> metaCache = new ConcurrentHashMap<>(); // "grupo|sessão" → {GroupMetadata, instante}
+
+    private GroupMetadata meta(WaSessao s, String groupId, boolean fresco) throws Exception {
+        String k = groupId + "|" + s.id;
+        Object[] c = metaCache.get(k);
+        if (!fresco && c != null && System.currentTimeMillis() - (Long) c[1] < 10 * 60_000) return (GroupMetadata) c[0];
+        LinkedWhatsAppClient api = s.api();
+        GroupMetadata m = comPrazo(() -> api.queryGroupInfo(Jid.of(groupId)), 30).orElseThrow(() -> new IllegalStateException("O WhatsApp não devolveu os dados do grupo."));
+        guarda(s, m);
+        return m;
+    }
+
+    private void guarda(WaSessao s, GroupMetadata m) {
+        metaCache.put(m.jid().toString() + "|" + s.id, new Object[]{m, System.currentTimeMillis()});
+    }
+
+    private static boolean ehAdmin(GroupParticipant p) {
+        return p.rank().map(r -> r == GroupPartipantRole.ADMIN || r == GroupPartipantRole.FOUNDER).orElse(false);
+    }
+
+    private boolean admin(WaSessao s, GroupMetadata m) {
+        for (GroupParticipant p : m.participants()) if (ehAdmin(p) && s.ehMeu(p.userJid())) return true;
+        return false;
+    }
+
+    /** Grupos de um número (uma consulta só ao WhatsApp), com nome, membros e se ele é administrador. */
+    List<Grupo> atualizaGrupos(WaSessao s) {
+        LinkedWhatsAppClient api;
+        try { api = s.api(); } catch (WaSessao.NaoConectado e) { throw new IllegalStateException(e.getMessage()); }
+        List<GroupMetadata> lista;
+        try { lista = comPrazo(() -> api.queryParticipatingGroups(true, true), 60); }
+        catch (Exception e) { throw new IllegalStateException("Não consegui ler os grupos: " + e.getMessage()); }
+        List<Grupo> out = new ArrayList<>();
+        Set<String> ids = new LinkedHashSet<>();
+        for (GroupMetadata m : lista) {
+            String gid = m.jid().toString();
+            if (!gid.endsWith("@g.us")) continue;
+            ids.add(gid);
+            guarda(s, m);
+            String nome = m.subject() == null || m.subject().isBlank() ? gid : m.subject();
+            nomesGrupos.put(gid, nome);
+            boolean adm = admin(s, m);
+            int n = m.participants().isEmpty() ? m.size().orElse(0) : m.participants().size();
+            out.add(new Grupo(gid, nome, n, s.id, new ArrayList<>(List.of(s.id)), adm ? new ArrayList<>(List.of(s.id)) : new ArrayList<>()));
+        }
+        s.grupos.clear(); s.grupos.addAll(ids);
+        s.gruposEm = System.currentTimeMillis();
+        s.salvaGrupos();
+        return out;
+    }
+
+    /** Grupos de todos os números conectados; grupo em que dois números estão aparece uma vez, com a lista deles. */
+    public List<Grupo> grupos() {
+        List<WaSessao> on = conectadas();
+        if (on.isEmpty()) throw new IllegalStateException(NAO_CONECTADO);
+        Map<String, Grupo> byId = new LinkedHashMap<>();
+        RuntimeException ultimo = null;
+        for (WaSessao s : on) {
+            List<Grupo> l;
+            try { l = atualizaGrupos(s); } catch (RuntimeException e) { ultimo = e; continue; }
+            for (Grupo g : l) {
+                Grupo have = byId.get(g.id());
+                if (have == null) byId.put(g.id(), g);
+                else { have.sessions().addAll(g.sessions()); have.admins().addAll(g.admins()); }
+            }
+        }
+        if (byId.isEmpty() && ultimo != null) throw ultimo;
+        List<Grupo> out = new ArrayList<>(byId.values());
+        out.sort(Comparator.comparing(g -> Texto.fold(g.name())));
+        return out;
+    }
+
+    public String nomeGrupo(String id) { return nomesGrupos.get(id); }
+
+    public record Membro(String jid, String phone, boolean admin) {}
+
+    /** Telefone do membro: direto do endereço ou, se vier como @lid, pela tabela de equivalência da conta. */
+    private static String telefone(LinkedWhatsAppClient api, Jid j) {
+        if (j.hasUserServer() || j.server().address().equals("c.us")) return j.user();
+        if (j.hasLidServer()) {
+            try { return api.store().contactStore().findPhoneByLid(j.withoutData()).map(Jid::user).orElse(null); } catch (RuntimeException e) { return null; }
+        }
+        return null;
+    }
+
+    /** Membros de um grupo (o próprio número fica de fora). */
+    public Map<String, Object> membros(String groupId, String via) throws Exception {
+        WaSessao s = via(groupId, via);
+        GroupMetadata m = meta(s, groupId, true);
+        LinkedWhatsAppClient api = s.api();
+        List<Membro> list = new ArrayList<>();
+        for (GroupParticipant p : m.participants()) {
+            if (s.ehMeu(p.userJid())) continue;
+            String phone = telefone(api, p.userJid());
+            list.add(new Membro(phone != null ? phone + "@s.whatsapp.net" : p.userJid().withoutData().toString(), phone, ehAdmin(p)));
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("name", m.subject() == null || m.subject().isBlank() ? groupId : m.subject());
+        r.put("members", list);
+        return r;
+    }
+
+    public String linkConvite(String groupId, String via) throws Exception {
+        LinkedWhatsAppClient api = via(groupId, via).api();
+        String code = comPrazo(() -> api.queryGroupInviteCode(Jid.of(groupId)), 30).orElse(null);
+        if (code == null || code.isBlank()) throw new IllegalStateException("O WhatsApp não devolveu o link de convite deste grupo.");
+        return "https://chat.whatsapp.com/" + code;
+    }
+
+    public record InfoGrupo(String desc, long ephemeral) {}
+
+    /** Descrição atual e prazo das mensagens temporárias (segundos; 0 = desligado). */
+    public InfoGrupo infoGrupo(String groupId, String via) throws Exception {
+        GroupMetadata m = meta(via(groupId, via), groupId, true);
+        Integer eph = m.ephemeralExpiration().map(t -> t.periodSeconds()).orElse(0);
+        return new InfoGrupo(m.description().orElse(""), eph == null ? 0 : eph);
+    }
+
+    public void mudaDescricao(String groupId, String texto, String via) throws Exception {
+        LinkedWhatsAppClient api = via(groupId, via).api();
+        comPrazo(() -> api.editGroupMetadata(new GroupMetadataEditBuilder().group(Jid.of(groupId)).description(GroupDescription.of(texto)).build()), 30);
+        metaCache.keySet().removeIf(k -> k.startsWith(groupId + "|"));
+    }
+
+    // ---------- membros: conferir, adicionar, remover ----------
+
+    private static String nu(String j) { return j == null ? "" : j.split("@")[0].split(":")[0]; }
+
+    /** Este telefone (ou id @lid) é de um dos nossos números? */
+    public boolean ehNosso(String member) {
+        String k = nu(member);
+        return !k.isEmpty() && sessoes.values().stream().anyMatch(s -> k.equals(s.meId) || k.equals(s.meLid));
+    }
+
+    /** Um membro do grupo: id com que o grupo o chama, telefone (se souber), se é admin e se é número nosso. */
+    public record InfoMembro(String id, String phone, String name, boolean admin, boolean mine) {}
+
+    public record MembrosGrupo(String name, boolean admin, String session, List<InfoMembro> members) {}
+
+    /** Membros lidos por um número nosso que está no grupo, de preferência administrador (só admin remove alguém). */
+    public MembrosGrupo membrosParaProtecao(String groupId) throws Exception {
+        List<WaSessao> on = conectadas();
+        if (on.isEmpty()) throw new IllegalStateException(NAO_CONECTADO);
+        List<WaSessao> noGrupo = on.stream().filter(s -> s.grupos.contains(groupId)).toList();
+        MembrosGrupo melhor = null;
+        Exception erro = null;
+        for (WaSessao s : noGrupo.isEmpty() ? on : noGrupo) {
+            try {
+                GroupMetadata m = meta(s, groupId, true);
+                LinkedWhatsAppClient api = s.api();
+                boolean adm = admin(s, m);
+                List<InfoMembro> l = new ArrayList<>();
+                for (GroupParticipant p : m.participants()) {
+                    Jid j = p.userJid();
+                    String nome = api.store().contactStore().findContactByJid(j).flatMap(c -> c.chosenName().or(c::fullName)).orElse(null);
+                    String phone = telefone(api, j);
+                    l.add(new InfoMembro(j.withoutData().toString(), phone, nome, ehAdmin(p), ehNosso(j.user()) || (phone != null && ehNosso(phone))));
+                }
+                melhor = new MembrosGrupo(m.subject() == null || m.subject().isBlank() ? nomesGrupos.getOrDefault(groupId, groupId) : m.subject(), adm, s.id, l);
+                if (adm) break;
+            } catch (Exception e) { erro = e; }
+        }
+        if (melhor == null) throw new IllegalStateException(erro != null ? "Não consegui ler os membros do grupo: " + erro.getMessage() : "Nenhum número nosso está neste grupo.");
+        return melhor;
+    }
+
+    private static String motivoRemocao(GroupParticipantStatus st) {
+        return switch (st) {
+            case OK -> null;
+            case NOT_AUTHORIZED, NOT_ALLOWED -> "o WhatsApp não deixou (o nosso número não é administrador, ou a pessoa é)";
+            case NOT_ACCEPTABLE -> "a pessoa já não estava no grupo";
+            default -> "o WhatsApp recusou (" + st.name() + ")";
+        };
+    }
+
+    /** Remove membros (um número nosso precisa ser admin). Devolve, para cada pedido, null (saiu) ou o motivo. */
+    public Map<String, String> remove(String groupId, List<String> membros) throws Exception {
+        if (membros.isEmpty()) return Map.of();
+        MembrosGrupo g = membrosParaProtecao(groupId);
+        if (!g.admin()) throw new IllegalStateException("Nenhum número nosso é administrador deste grupo, então não dá para remover ninguém. Promova o número principal a administrador no WhatsApp.");
+        LinkedWhatsAppClient api = sessoes.get(g.session()).api();
+        Map<String, String> idPorPedido = new LinkedHashMap<>();
+        for (String m : membros) {
+            String k = nu(m);
+            String id = g.members().stream().filter(x -> nu(x.id()).equals(k) || k.equals(x.phone())).map(InfoMembro::id).findFirst().orElse(m.contains("@") ? m : m + "@s.whatsapp.net");
+            idPorPedido.put(m, id);
+        }
+        Map<Jid, GroupParticipantStatus> res;
+        try { res = comPrazo(() -> api.removeGroupParticipants(Jid.of(groupId), idPorPedido.values().stream().map(Jid::of).toList()), 60); }
+        finally { metaCache.keySet().removeIf(k -> k.startsWith(groupId + "|")); }
+        Map<String, GroupParticipantStatus> porUser = new HashMap<>();
+        res.forEach((j, st) -> porUser.put(j.user(), st));
+        Map<String, String> out = new LinkedHashMap<>();
+        idPorPedido.forEach((pedido, id) -> out.put(pedido, motivoRemocao(porUser.getOrDefault(nu(id), GroupParticipantStatus.UNKNOWN))));
+        return out;
+    }
+
+    /** Endereço real de um telefone no WhatsApp (tenta também sem o nono dígito, Brasil). null = sem WhatsApp. */
+    public String resolveTelefone(String telefone, String via) throws Exception {
+        String d = telefone.replaceAll("\\D", "");
+        WaSessao s = via != null ? sessoes.get(via) : paraJid(d + "@s.whatsapp.net");
+        if (s == null) throw new IllegalStateException("Esse número não está mais na lista.");
+        LinkedWhatsAppClient api = s.api();
+        List<String> tentativas = new ArrayList<>(List.of(d));
+        Matcher br = Pattern.compile("^55(\\d{2})9(\\d{8})$").matcher(d);
+        if (br.find()) tentativas.add("55" + br.group(1) + br.group(2));
+        for (String t : tentativas) {
+            Jid j = Jid.of(t + "@s.whatsapp.net");
+            if (Boolean.TRUE.equals(comPrazo(() -> api.hasWhatsapp(j), 20))) return j.toString();
+        }
+        return null;
+    }
+
+    public record ResultadoAdicao(String jid, String result, String reason) {}
+
+    /**
+     * Adiciona contatos ao grupo (é preciso ser administrador). Confere antes se o número tem WhatsApp (e acha o formato
+     * certo, celular antigo sem o 9). Agenda temporária: salva cada número nos contatos antes e tira depois — quem tem a
+     * privacidade "só meus contatos" aceita ser adicionado por quem o tem na agenda.
+     */
+    public List<ResultadoAdicao> adiciona(String groupId, List<String> jids, String via) throws Exception {
+        WaSessao s = via(groupId, via);
+        LinkedWhatsAppClient api = s.api();
+        Map<String, ResultadoAdicao> out = new LinkedHashMap<>();
+        Map<String, String> real = new LinkedHashMap<>(); // jid real → como veio
+        int i = 0;
+        for (String jid : jids) {
+            if (i++ > 0) Thread.sleep(1000 + (long) (Math.random() * 2000));
+            try {
+                String r = resolveTelefone(nu(jid), s.id);
+                if (r != null) real.put(r, jid); else out.put(jid, new ResultadoAdicao(jid, "failed", "número sem WhatsApp"));
+            } catch (WaSessao.NaoConectado e) { throw e; }
+            catch (Exception e) { real.put(jid, jid); }
+        }
+        if (!real.isEmpty()) {
+            List<String> salvos = new ArrayList<>();
+            for (String rj : real.keySet()) {
+                String nome = "Oferta +" + nu(rj);
+                try { comPrazo(() -> { api.editContact(new ContactEditBuilder().contact(Jid.of(rj)).fullName(nome).firstName(nome).syncToAddressbook(true).build()); return null; }, 20); salvos.add(rj); }
+                catch (Exception e) { log.warn("[grupo] não salvou {} na agenda: {}", nu(rj), e.getMessage()); }
+                Thread.sleep(400 + (long) (Math.random() * 500));
+            }
+            if (!salvos.isEmpty()) Thread.sleep(3000 + (long) (Math.random() * 2000));
+            Map<Jid, GroupParticipantStatus> res;
+            try { res = comPrazo(() -> api.addGroupParticipants(Jid.of(groupId), real.keySet().stream().map(Jid::of).toList()), 90); }
+            finally {
+                for (String rj : salvos) {
+                    try { comPrazo(() -> { api.deleteContact(Jid.of(rj)); return null; }, 20); } catch (Exception e) { log.warn("[grupo] não tirou {} da agenda: {}", nu(rj), e.getMessage()); }
+                    Thread.sleep(200 + (long) (Math.random() * 300));
+                }
+                metaCache.keySet().removeIf(k -> k.startsWith(groupId + "|"));
+            }
+            Map<String, GroupParticipantStatus> porUser = new HashMap<>();
+            res.forEach((j, st) -> porUser.put(j.user(), st));
+            real.forEach((rj, jid) -> {
+                GroupParticipantStatus st = porUser.getOrDefault(nu(rj), GroupParticipantStatus.UNKNOWN);
+                out.put(jid, switch (st) {
+                    case OK -> new ResultadoAdicao(jid, "added", null);
+                    case ALREADY_IN_GROUP -> new ResultadoAdicao(jid, "already", null);
+                    case NOT_ALLOWED -> new ResultadoAdicao(jid, "privacy", null); // só entra por convite
+                    case NOT_WHATSAPP_USER -> new ResultadoAdicao(jid, "failed", "número sem WhatsApp");
+                    case NOT_AUTHORIZED -> new ResultadoAdicao(jid, "failed", "o contato bloqueou o seu número, ou o nosso número não é administrador");
+                    case NOT_ACCEPTABLE -> new ResultadoAdicao(jid, "failed", "saiu do grupo há pouco (o WhatsApp não deixa adicionar de volta logo)");
+                    case RATE_LIMITED -> new ResultadoAdicao(jid, "failed", "o WhatsApp limitou as adições por enquanto");
+                    default -> new ResultadoAdicao(jid, "failed", "o WhatsApp não respondeu sobre este número");
+                });
+            });
+        }
+        List<ResultadoAdicao> lista = new ArrayList<>();
+        for (String jid : jids) lista.add(out.get(jid));
+        return lista;
+    }
+
+    // ---------- envio ----------
+
+    private static Jid destino(String jid) {
+        return Jid.of(jid.contains("@") ? jid : jid.replaceAll("\\D", "") + "@s.whatsapp.net");
+    }
+
+    // NUNCA usar api.uploadMedia: a subida de foto passa pelo FFmpeg nativo da biblioteca e derrubou o Java
+    // inteiro em 2026-11-05 (EXCEPTION_ACCESS_VIOLATION em cobalt-native.dll). Oferta com foto vai como cartão.
+
+    /** Primeiro link do texto (para virar o cartão quando a oferta tem foto). */
+    private static String primeiroLink(String texto) {
+        Matcher m = Pattern.compile("https?://\\S+").matcher(texto == null ? "" : texto);
+        return m.find() ? m.group() : null;
+    }
+
+    /**
+     * Texto. Com foto, vai como cartão com a miniatura da foto (o link do texto abre ao tocar).
+     * NÃO usa foto com legenda: a subida de foto da biblioteca passa pelo FFmpeg nativo, que derrubou o Java
+     * inteiro em 2026-11-05 (EXCEPTION_ACCESS_VIOLATION em cobalt-native.dll, avformat_close_input).
+     */
+    public void enviaTexto(String jid, String texto, String imageUrl, String via) throws Exception {
+        WaSessao s = via(jid, via);
+        LinkedWhatsAppClient api = s.api();
+        Jid to = destino(jid);
+        String link = primeiroLink(texto);
+        if (imageUrl != null && imageUrl.matches("(?i)^https?://.*") && link != null && !jid.endsWith("@newsletter")) {
+            Map<String, Object> card = new LinkedHashMap<>();
+            card.put("url", link);
+            card.put("title", texto.lines().filter(l -> l.matches(".*\\p{L}.*")).findFirst().orElse("Oferta").replaceAll("[*_~]", "").trim());
+            card.put("description", "");
+            card.put("imageUrl", imageUrl);
+            enviaCartaoDireto(s, api, jid, texto, card);
+            return;
+        }
+        enviaComPrazo(() -> api.sendMessage(to, LinkedMessageContainer.of(texto)), 60);
+    }
+
+    /** Cartão (texto com prévia montada por nós e miniatura embutida). Sem miniatura se a foto não baixar. */
+    private void enviaCartaoDireto(WaSessao s, LinkedWhatsAppClient api, String jid, String texto, Map<String, Object> card) throws Exception {
+        String url = Texto.str(card.get("url")), title = Texto.str(card.get("title")), desc = Texto.str(card.get("description")), img = Texto.str(card.get("imageUrl"));
+        String body = url != null && !texto.contains(url) ? texto.stripTrailing() + "\n" + url : texto;
+        ExtendedTextMessageBuilder b = new ExtendedTextMessageBuilder().text(body).description(desc == null ? "" : desc);
+        if (url != null) b.matchedText(url);
+        if (title != null) b.title(title);
+        if (img != null && img.matches("(?i)^https?://.*")) {
+            try { b.jpegThumbnail(Midia.miniatura(Midia.baixa(img).bytes(), 300)); }
+            catch (Exception e) { s.log("Cartão sem foto (não consegui preparar a imagem): " + e.getMessage()); }
+        }
+        ExtendedTextMessage msg = b.build();
+        enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(msg)), 60);
+    }
+
+    /**
+     * Texto + cartão de pré-visualização do link (miniatura embutida, aparece no grupo sem baixar).
+     * No canal do WhatsApp a oferta vai como foto com legenda (o cartão lá só mostra miniatura pequena).
+     * Falhou o cartão? Vai como foto com legenda.
+     */
+    public void enviaCartao(String jid, String texto, Map<String, Object> card, String via) throws Exception {
+        WaSessao s = via(jid, via);
+        LinkedWhatsAppClient api = s.api();
+        // Sem "plano B" que reenvia em texto: se o envio do cartão falhar ou demorar, ele pode ter saído e o texto
+        // duplicaria a oferta. Falha na miniatura já é tratada dentro (o cartão vai sem foto).
+        enviaCartaoDireto(s, api, jid, texto, card);
+    }
+
+    // ---------- canais do WhatsApp (newsletter) ----------
+
+    public record Canal(String id, String name, String description, long followers, String invite, String role, String session, boolean canPost) {}
+
+    private Canal canalDe(Newsletter n, String sessao, String invite) {
+        String role = n.viewerMetadata().map(v -> v.role().name()).orElse("GUEST");
+        boolean pode = role.equals("OWNER") || role.equals("ADMIN");
+        var md = n.metadata();
+        String nome = md.flatMap(m -> m.name()).map(x -> x.text()).orElse("Canal do WhatsApp");
+        String desc = md.flatMap(m -> m.description()).map(x -> x.text()).orElse("");
+        long seg = md.map(m -> m.subscribersCount().orElse(0)).orElse(0L);
+        return new Canal(n.jid().toString(), nome, desc, seg, md.flatMap(m -> m.invite()).orElse(invite), role, pode ? sessao : null, pode);
+    }
+
+    /**
+     * Canal pelo link (whatsapp.com/channel/CODIGO) ou pelo endereço ...@newsletter. Só dono ou admin publica:
+     * procura entre os números conectados um que seja dono/admin e grava esse número como o que manda para o canal.
+     */
+    public Canal canal(String entrada) throws Exception {
+        String s = entrada.trim();
+        String jid = null, invite = null;
+        Matcher m = Pattern.compile("channel/([A-Za-z0-9_-]{10,})").matcher(s);
+        if (s.endsWith("@newsletter")) jid = s;
+        else if (m.find()) invite = m.group(1);
+        else if (s.matches("[A-Za-z0-9_-]{10,}")) invite = s;
+        else throw new IllegalStateException("Não reconheci esse link. Copie o link do canal no WhatsApp (abra o canal → nome do canal → Encaminhar link / Copiar link). Ele fica assim: https://whatsapp.com/channel/0029Va...");
+        List<WaSessao> on = servico().stream().filter(x -> "connected".equals(x.status)).toList();
+        if (on.isEmpty()) throw new IllegalStateException(NAO_CONECTADO);
+        Canal achado = null;
+        String ultimoErro = "";
+        for (WaSessao x : on) {
+            try {
+                LinkedWhatsAppClient api = x.api();
+                Newsletter n = null;
+                if (jid != null) {
+                    final String j = jid;
+                    n = comPrazo(() -> api.queryNewsletter(Jid.of(j), NewsletterViewerRole.GUEST), 30).orElse(null);
+                } else {
+                    // A conta recebe do WhatsApp os canais que segue/administra; acha o do link pelo código de convite.
+                    try { comPrazo(() -> { api.refreshNewsletters(); return null; }, 30); } catch (Exception ignorado) { }
+                    final String code = invite;
+                    n = api.store().chatStore().newsletters().stream().filter(nl -> nl.metadata().flatMap(md -> md.invite()).map(code::equals).orElse(false)).findFirst().orElse(null);
+                }
+                if (n == null) continue;
+                Canal c = canalDe(n, x.id, invite);
+                if (c.canPost()) { achado = c; break; }
+                if (achado == null) achado = c;
+            } catch (Exception e) { ultimoErro = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+        }
+        if (achado == null) {
+            throw new IllegalStateException(invite != null
+                    ? "Não encontrei esse canal nos números conectados" + (ultimoErro.isEmpty() ? "" : " (" + ultimoErro + ")") + ". O número do robô precisa seguir ou administrar o canal: abra o link no celular desse número e toque em Seguir, depois tente de novo."
+                    : "Não encontrei esse canal no WhatsApp" + (ultimoErro.isEmpty() ? "" : " (" + ultimoErro + ")") + ". Confira se o endereço está certo e se o canal ainda existe.");
+        }
+        if (achado.session() != null) lembra(achado.id(), achado.session());
+        return achado;
+    }
+
+    // ---------- mensagens recebidas ----------
+
+    /** Mensagem recebida no privado (grupos, status e as próprias ficam de fora). text vazio = áudio, foto... (media diz o quê). */
+    public record Recebida(String jid, String phone, String name, String text, String media, Instant at, String session) {}
+
+    public void aoReceber(Consumer<Recebida> c) { ouvintesMensagem.add(c); }
+
+    void recebeu(WaSessao s, MessageInfo mi) {
+        if (!(mi instanceof ChatMessageInfo info)) return;
+        try {
+            Jid chat = info.key().parentJid().orElse(null);
+            if (chat == null) return;
+            String chatId = chat.withoutData().toString();
+            // Entradas e saídas dos grupos chegam como mensagens de sistema.
+            if (chat.hasGroupOrCommunityServer()) { entradaSaida(chatId, info); return; }
+            if (info.key().fromMe() || s.descartavel()) return;
+            if (!(chat.hasUserServer() || chat.hasLidServer())) return;
+            Instant at = info.timestamp().orElse(Instant.now());
+            if (Instant.now().toEpochMilli() - at.toEpochMilli() > 5 * 60_000) return; // sincronização antiga não dispara resposta
+            Object content = info.message().content();
+            String text = textoDe(content);
+            String media = text.isEmpty() ? midia(content) : null;
+            if (text.isEmpty() && media == null) return;
+            String phone;
+            try { phone = telefone(s.api(), chat); } catch (Exception e) { phone = chat.hasUserServer() ? chat.user() : null; }
+            lembra(chatId, s.id);
+            Recebida r = new Recebida(chatId, phone, info.pushName().orElse(null), text, media, at, s.id);
+            for (Consumer<Recebida> c : ouvintesMensagem) Thread.startVirtualThread(() -> { try { c.accept(r); } catch (RuntimeException e) { log.error("[whatsapp] mensagem recebida: {}", e.getMessage()); } });
+        } catch (RuntimeException e) {
+            log.warn("[whatsapp] não consegui tratar uma mensagem recebida: {}", e.getMessage());
+        }
+    }
+
+    /** Texto da mensagem: texto simples, texto com prévia ou legenda de foto/vídeo. */
+    private static String textoDe(Object content) {
+        if (content == null) return "";
+        if (content instanceof ExtendedTextMessage t) return t.text().orElse("").trim();
+        if (content instanceof ImageMessage i) return i.caption().orElse("").trim();
+        for (String metodo : List.of("text", "caption", "conversation")) {
+            try {
+                Object v = content.getClass().getMethod(metodo).invoke(content);
+                if (v instanceof Optional<?> o) v = o.orElse(null);
+                if (v instanceof String str) return str.trim();
+            } catch (ReflectiveOperationException ignorado) { }
+        }
+        return "";
+    }
+
+    private static String midia(Object content) {
+        if (content == null) return null;
+        String n = content.getClass().getSimpleName();
+        if (n.startsWith("Audio")) return "audio";
+        if (n.startsWith("Image")) return "image";
+        if (n.startsWith("Video")) return "video";
+        if (n.startsWith("Sticker")) return "sticker";
+        if (n.startsWith("Document")) return "document";
+        if (n.startsWith("Contact")) return "contact";
+        if (n.contains("Location")) return "location";
+        return null;
+    }
+
+    /** "fulano entrou usando o link", "saiu", "removeu": vira GroupMemberEvent (quadro de entradas por dia/semana). */
+    private void entradaSaida(String groupId, ChatMessageInfo info) {
+        var stub = info.messageStubType().orElse(null);
+        if (stub == null) return;
+        String autor = info.senderJid().map(Jid::user).orElse(null);
+        List<String> membros = info.messageStubParameters();
+        boolean proprio = autor != null && membros.stream().anyMatch(j -> nu(j).equals(autor));
+        String kind = switch (stub.name()) {
+            case "GROUP_PARTICIPANT_INVITE", "GROUP_PARTICIPANT_ADD_REQUEST_JOIN", "GROUP_PARTICIPANT_LINKED_GROUP_JOIN", "GROUP_PARTICIPANT_ACCEPT" -> "LINK";
+            case "GROUP_PARTICIPANT_ADD" -> proprio || autor == null ? "LINK" : "ADDED";
+            case "GROUP_PARTICIPANT_LEAVE" -> "LEFT";
+            case "GROUP_PARTICIPANT_REMOVE" -> proprio ? "LEFT" : "REMOVED";
+            default -> null;
+        };
+        if (kind == null) return;
+        Instant at = info.timestamp().orElse(Instant.now());
+        for (String m : membros) {
+            try {
+                db.executa("""
+                        INSERT INTO "GroupMemberEvent" (id, "groupId", "groupName", member, kind, at) VALUES (:p0, :p1, :p2, :p3, :p4, :p5)
+                        ON CONFLICT ("groupId", member, kind, at) DO NOTHING""", br.ofertasdahora.util.Cuid.novo(), groupId, nomesGrupos.get(groupId), m, kind, at);
+            } catch (RuntimeException e) { log.warn("[whatsapp] entrada/saída de grupo: {}", e.getMessage()); }
+        }
+        for (Consumer<Movimento> c : ouvintesGrupo) Thread.startVirtualThread(() -> { for (String m : membros) { try { c.accept(new Movimento(groupId, m, kind, at)); } catch (RuntimeException ignorado) { } } });
+    }
+
+    public record Movimento(String groupId, String member, String kind, Instant at) {}
+
+    public void aoMovimentoDeGrupo(Consumer<Movimento> c) { ouvintesGrupo.add(c); }
+
+    /** Sessão por id (para quem precisa do cliente direto). */
+    public WaSessao sessaoPorId(String id) { return sessoes.get(id); }
+
+    public Path pasta() { return base; }
+}

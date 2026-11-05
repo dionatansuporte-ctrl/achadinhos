@@ -8,7 +8,7 @@ import { brl } from './money';
 /**
  * Tela "Telegram" (pedido do usuário em 2026-10-16): manda as promoções para canais e grupos do Telegram.
  * Funciona com um bot criado no @BotFather: o token fica salvo criptografado (TELEGRAM_BOT_TOKEN) e cada canal
- * onde o bot é administrador vira um canal do tipo TELEGRAM, que as automações, o Capturar ofertas e o listão
+ * onde o bot é administrador vira um canal do tipo TELEGRAM, que as automações e o listão
  * de cupons também podem usar. Aqui dá para cadastrar os canais, testar e disparar produtos na hora.
  *
  * Contatos (também 2026-10-16): quem abre o bot e toca em Iniciar aparece aqui e recebe o convite do grupo de ofertas,
@@ -290,13 +290,13 @@ export default function TelegramPage() {
         <label className="check-line" style={{ marginTop: 0, fontSize: 13.5, flex: 'none' }} title="Mostra a linha DE R$ 199,90 acima do preço"><input type="checkbox" checked={fromTo} onChange={e => setFromTo(e.target.checked)} /><span>De X por Y</span></label>
         <button className="primary" disabled={busy === 'send' || !picked.length || !targets.length} onClick={sendProducts}><Send size={16} /> {busy === 'send' ? 'Enviando...' : `Enviar ${picked.length} produto(s) para ${targets.length} canal(is)`}</button>
       </div>
-      <p className="hint">Os produtos vêm da tela Produtos (busca das automações e Capturar ofertas). Vai com foto e a mensagem no modelo padrão, com negrito de verdade no Telegram.</p>
+      <p className="hint">Os produtos vêm da tela Produtos (busca das automações). Vai com foto e a mensagem no modelo padrão, com negrito de verdade no Telegram.</p>
       {filtered.length ? <div className="preview-grid">{filtered.map(p => { const on = picked.includes(p.id); return <div className={`preview-card tg-pick ${on ? 'sel' : ''}`} key={p.id} onClick={() => togglePick(p.id)} role="button">
         {p.imageUrl ? <img src={p.imageUrl} alt={p.title} loading="lazy" /> : <div className="preview-noimg">Sem foto</div>}
         <h4>{p.title}</h4>
         <div className="preview-meta"><strong>{p.price != null ? brl(Number(p.price)) : ''}</strong>{p.discountPercent ? <span className="badge badge-on">{p.discountPercent}% OFF</span> : null}</div>
         {on && <span className="badge badge-on tg-check"><CheckCircle2 size={14} /> Selecionado</span>}
-      </div>; })}</div> : <p className="hint">{products.length ? 'Nenhum produto com esse nome.' : 'Nenhum produto cadastrado. Importe em Capturar ofertas ou rode uma automação.'}</p>}
+      </div>; })}</div> : <p className="hint">{products.length ? 'Nenhum produto com esse nome.' : 'Nenhum produto cadastrado. Rode uma automação ou adicione em Produtos.'}</p>}
       {products.length > 60 && filtered.length === 60 && <p className="hint">Mostrando os 60 mais recentes. Use a busca para achar outros.</p>}
     </div>
 
