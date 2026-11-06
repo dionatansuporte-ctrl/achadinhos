@@ -199,7 +199,7 @@ public class Automacoes {
             if (minDiscount != null) rule.put("minDiscount", minDiscount.intValue()); else rule.remove("minDiscount");
             // Rodízio de termos: o nº de rodadas anteriores diz qual bloco de termos usar agora.
             rule.put("keywordCursor", limpeza.rodadas(automationId));
-            for (int page = 1; page <= MAX_PAGINAS && fresh.size() < wanted; page++) {
+            for (int page = 1; page <= MAX_PAGINAS && fresh.stream().filter(Automacoes::temDesconto).count() < wanted; page++) {
                 List<Map<String, Object>> found;
                 try { found = busca.sincroniza(userId, rule, (String) a.get("listId"), page); }
                 catch (RuntimeException e) {
@@ -221,12 +221,21 @@ public class Automacoes {
         }
 
         repeats.sort(Comparator.comparingLong(h::oldestSend));
-        List<Map<String, Object>> chosen = new ArrayList<>(pickVaried.apply(fresh, wanted));
-        if (chosen.size() < wanted) chosen.addAll(pickVaried.apply(repeats, wanted - chosen.size()));
+        // Melhores ofertas da hora (pedido do usuário em 2026-11-06): com desconto/promoção primeiro, novos e depois
+        // repetidos; sem desconto só sai quando não há nenhum com desconto, para o grupo não ficar sem envio.
+        List<Map<String, Object>> chosen = new ArrayList<>();
+        for (List<Map<String, Object>> fonte : List.of(
+                fresh.stream().filter(Automacoes::temDesconto).toList(), repeats.stream().filter(Automacoes::temDesconto).toList(),
+                fresh.stream().filter(p -> !temDesconto(p)).toList(), repeats.stream().filter(p -> !temDesconto(p)).toList())) {
+            if (chosen.size() >= wanted) break;
+            chosen.addAll(pickVaried.apply(fonte, wanted - chosen.size()));
+        }
         Set<Map<String, Object>> forced = Collections.newSetFromMap(new IdentityHashMap<>());
         if (chosen.isEmpty() && repeatAfterDays > 0) {
             java.util.function.ToLongFunction<Map<String, Object>> lastAny = p -> h.sentChannels(p).stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
-            recent.stream().filter(p -> !h.sentChannels(p).isEmpty()).sorted(Comparator.comparingLong(lastAny)).limit(perRun == null ? 1 : perRun).forEach(p -> { forced.add(p); chosen.add(p); });
+            recent.stream().filter(p -> !h.sentChannels(p).isEmpty())
+                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(lastAny))
+                    .limit(perRun == null ? 1 : perRun).forEach(p -> { forced.add(p); chosen.add(p); });
         }
         int repeated = (int) chosen.stream().filter(h::isRepeat).count();
         List<Map<String, Object>> coupons = chosen.isEmpty() ? List.of() : cupons.paraProdutos(userId);
@@ -264,6 +273,14 @@ public class Automacoes {
                 : "Nenhum produto atende às regras desta automação.";
         log(automationId, agendador ? "RUN" : "GENERATE_JOBS", "OK", message);
         return new Resultado(jobs, chosen.size(), skipped[0], message);
+    }
+
+    /** Produto em promoção: tem % de desconto ou preço antigo maior que o atual. */
+    static boolean temDesconto(Map<String, Object> p) {
+        Double d = Texto.numero(p.get("discountPercent"));
+        if (d != null && d > 0) return true;
+        Double old = Texto.numero(p.get("oldPrice")), price = Texto.numero(p.get("price"));
+        return old != null && price != null && old > price;
     }
 
     /** Regras simples da automação: loja, desconto mínimo, preço máximo, palavras no título. */

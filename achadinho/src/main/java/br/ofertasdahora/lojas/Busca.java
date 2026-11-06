@@ -188,6 +188,8 @@ public class Busca {
             else if ("MERCADO_LIVRE".equals(m) && ("COMMISSION".equals(s) || "BOTH".equals(s))) all.add("SALES");
             else all.add(s);
         }
+        // "Melhores ofertas da hora" vale sempre, em qualquer loja (pedido do usuário em 2026-11-06): desconto/promoção primeiro.
+        all.add("DEALS");
         List<String> derived = all.stream().filter(Ranking.DERIVADOS::contains).toList();
         List<String> sorts = new ArrayList<>(all.stream().filter(s -> !Ranking.DERIVADOS.contains(s)).toList());
         if (sorts.isEmpty()) sorts.add("SALES");
@@ -196,9 +198,8 @@ public class Busca {
         Set<Integer> exclude = new HashSet<>();
         if (("SHOPEE".equals(m) || m == null)) for (String x : Texto.listaTexto(rule.get("shopeeExclude"))) { Double d = Texto.numero(x); if (d != null) exclude.add(d.intValue()); }
         Integer minSales = minVendidosNaLoja(rule, m);
-        if (sorts.size() == 1 && derived.isEmpty() && !strict && exclude.isEmpty() && minSales == null) return umaOrdem(userId, rule, keyword, sorts.get(0), limit, page);
         // Com filtro de vendidos busca o triplo: muitos itens ficam de fora e a rodada ainda precisa encher.
-        int fetchLimit = minSales != null ? Math.min(50, limit * 3) : !derived.isEmpty() || strict || !exclude.isEmpty() ? Math.min(50, limit * 2) : limit;
+        int fetchLimit = minSales != null ? Math.min(50, limit * 3) : Math.min(50, limit * 2);
         List<Callable<List<Oferta>>> tarefas = new ArrayList<>();
         for (String s : sorts) tarefas.add(() -> umaOrdem(userId, rule, keyword, s, fetchLimit, page));
         List<List<Oferta>> raw = paralelo(tarefas, 4, List.of());
@@ -218,7 +219,14 @@ public class Busca {
                 else { try { lists.add(ranking.clientesCompram(userId, pool)); } catch (RuntimeException e) { lists.add(pool); } }
             }
         }
-        return pontua(lists, limit);
+        return comDescontoPrimeiro(pontua(lists, Integer.MAX_VALUE), limit);
+    }
+
+    /** Ofertas com desconto/promoção na frente (ordem mantida); sem desconto só completam a lista. */
+    static List<Oferta> comDescontoPrimeiro(List<Oferta> l, int limit) {
+        List<Oferta> out = new ArrayList<>(l.stream().filter(o -> o.desconto() > 0).toList());
+        out.addAll(l.stream().filter(o -> o.desconto() <= 0).toList());
+        return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
     }
 
     private List<Oferta> umaLoja(String userId, Map<String, Object> rule, int limit, int page) {
