@@ -62,7 +62,12 @@ public class BuscaController {
         if (limit != null) rule.put("limit", Math.min(Math.max(limit, 1), 50));
         Integer minDiscount = b.inteiro("minDiscount");
         if (minDiscount != null) rule.put("minDiscount", Math.min(Math.max(minDiscount, 0), 99));
-        return Map.of("offers", busca.busca(Usuario.de(req).id(), rule, 1));
+        Integer minSales = b.inteiro("minSales");
+        if (minSales != null && minSales > 0) rule.put("minSales", Math.min(minSales, 1_000_000));
+        // "Mostrar mais opções" no teste de busca pede a página seguinte (até a 10ª).
+        Integer page = b.inteiro("page");
+        int pagina = page == null ? 1 : Math.min(Math.max(page, 1), 10);
+        return Map.of("offers", busca.busca(Usuario.de(req).id(), rule, pagina));
     }
 
     @PostMapping("/api/offers/preview")

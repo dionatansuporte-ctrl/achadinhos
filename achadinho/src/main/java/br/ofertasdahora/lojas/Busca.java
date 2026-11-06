@@ -65,6 +65,22 @@ public class Busca {
 
     public static Integer minDesconto(Map<String, Object> rule) { Double d = Texto.positivo(rule.get("minDiscount")); return d == null ? null : d.intValue(); }
 
+    /**
+     * Mínimo de vendidos (pedido do usuário em 2026-11-05). Só a Shopee informa vendas pela API: no Mercado Livre e na
+     * Amazon o número não vem, então lá o filtro não se aplica (senão nenhum produto passaria).
+     */
+    public static Integer minVendidos(Map<String, Object> rule) { Double d = Texto.positivo(rule.get("minSales")); return d == null ? null : d.intValue(); }
+
+    /** Mínimo de vendidos na loja `m`: só a Shopee (ou loja não informada = Shopee) filtra. */
+    private static Integer minVendidosNaLoja(Map<String, Object> rule, String m) {
+        return m == null || "SHOPEE".equals(m) ? minVendidos(rule) : null;
+    }
+
+    private static List<Oferta> filtraVendidos(List<Oferta> l, Integer min) {
+        if (min == null) return l;
+        return l.stream().filter(o -> o.sales != null && o.sales >= min).toList();
+    }
+
     /** Quantos termos entram por rodada: ~3 produtos por termo, no mínimo 3 termos. */
     public static int tamanhoJanela(int count, int limit) { return Math.min(count, Math.max(3, (int) Math.ceil((limit <= 0 ? 10 : limit) / 3.0))); }
 
@@ -179,8 +195,10 @@ public class Busca {
         boolean kidOk = FiltroTermo.temaInfantil(termos(rule));
         Set<Integer> exclude = new HashSet<>();
         if (("SHOPEE".equals(m) || m == null)) for (String x : Texto.listaTexto(rule.get("shopeeExclude"))) { Double d = Texto.numero(x); if (d != null) exclude.add(d.intValue()); }
-        if (sorts.size() == 1 && derived.isEmpty() && !strict && exclude.isEmpty()) return umaOrdem(userId, rule, keyword, sorts.get(0), limit, page);
-        int fetchLimit = !derived.isEmpty() || strict || !exclude.isEmpty() ? Math.min(50, limit * 2) : limit;
+        Integer minSales = minVendidosNaLoja(rule, m);
+        if (sorts.size() == 1 && derived.isEmpty() && !strict && exclude.isEmpty() && minSales == null) return umaOrdem(userId, rule, keyword, sorts.get(0), limit, page);
+        // Com filtro de vendidos busca o triplo: muitos itens ficam de fora e a rodada ainda precisa encher.
+        int fetchLimit = minSales != null ? Math.min(50, limit * 3) : !derived.isEmpty() || strict || !exclude.isEmpty() ? Math.min(50, limit * 2) : limit;
         List<Callable<List<Oferta>>> tarefas = new ArrayList<>();
         for (String s : sorts) tarefas.add(() -> umaOrdem(userId, rule, keyword, s, fetchLimit, page));
         List<List<Oferta>> raw = paralelo(tarefas, 4, List.of());
@@ -188,6 +206,7 @@ public class Busca {
         List<List<Oferta>> lists = new ArrayList<>();
         for (List<Oferta> l : raw) {
             List<Oferta> inCat = exclude.isEmpty() ? l : l.stream().filter(o -> o.categoryIds == null || o.categoryIds.isEmpty() || !exclude.contains(o.categoryIds.get(0))).toList();
+            inCat = filtraVendidos(inCat, minSales);
             lists.add(strict ? FiltroTermo.filtra(keyword, inCat, kidOk) : inCat);
         }
         if (!derived.isEmpty()) {
