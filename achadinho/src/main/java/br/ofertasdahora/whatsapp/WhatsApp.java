@@ -522,6 +522,11 @@ public class WhatsApp {
         LinkedWhatsAppClient api = s.api();
         Jid to = destino(jid);
         String link = primeiroLink(texto);
+        if (jid.endsWith("@newsletter") && imageUrl != null && imageUrl.matches("(?i)^https?://.*")) {
+            if (enviaFotoCanal(s, api, jid, texto, imageUrl)) return;
+            enviaComPrazo(() -> api.sendMessage(to, LinkedMessageContainer.of(texto)), 60);
+            return;
+        }
         if (imageUrl != null && imageUrl.matches("(?i)^https?://.*") && link != null && !jid.endsWith("@newsletter")) {
             Map<String, Object> card = new LinkedHashMap<>();
             card.put("url", link);
@@ -559,7 +564,128 @@ public class WhatsApp {
         LinkedWhatsAppClient api = s.api();
         // Sem "plano B" que reenvia em texto: se o envio do cartão falhar ou demorar, ele pode ter saído e o texto
         // duplicaria a oferta. Falha na miniatura já é tratada dentro (o cartão vai sem foto).
+        String img = Texto.str(card.get("imageUrl"));
+        if (jid.endsWith("@newsletter") && img != null && img.matches("(?i)^https?://.*")) {
+            String url = Texto.str(card.get("url"));
+            String corpo = url != null && !texto.contains(url) ? texto.stripTrailing() + "\n" + url : texto;
+            if (enviaFotoCanal(s, api, jid, corpo, img)) return;
+        }
         enviaCartaoDireto(s, api, jid, texto, card);
+    }
+
+    /**
+     * Canal do WhatsApp: oferta como foto com legenda. A foto é convertida em Java (ImageIO) e subida direto no
+     * servidor de mídia do WhatsApp, no caminho de canal (sem criptografia, devolve o "handle"); assim não passa
+     * pelo FFmpeg nativo da biblioteca (que derrubou o Java). Devolve false se a foto não deu para preparar/subir
+     * ou se o canal recusou a foto (nada foi publicado: quem chamou manda só o texto). Erro/demora no envio em si
+     * propaga, sem reenviar em texto (a oferta pode ter saído e duplicaria no canal).
+     */
+    private boolean enviaFotoCanal(WaSessao s, LinkedWhatsAppClient api, String jid, String legenda, String imageUrl) throws Exception {
+        com.github.auties00.cobalt.wire.linked.newsletter.NewsletterMessageInfo info;
+        try {
+            Midia.Imagem orig = Midia.baixa(imageUrl);
+            byte[] dados = orig.bytes();
+            String mime = orig.mime();
+            try { // JPEG de no máximo 1280 px (Java puro); formato que o Java não lê (webp) vai como veio
+                BufferedImage src = ImageIO.read(new ByteArrayInputStream(dados));
+                if (src != null) {
+                    double esc = Math.min(1.0, 1280.0 / Math.max(src.getWidth(), src.getHeight()));
+                    int w = Math.max(1, (int) Math.round(src.getWidth() * esc)), h = Math.max(1, (int) Math.round(src.getHeight() * esc));
+                    BufferedImage dst = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+                    java.awt.Graphics2D g = dst.createGraphics();
+                    g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g.setColor(java.awt.Color.WHITE);
+                    g.fillRect(0, 0, w, h);
+                    g.drawImage(src, 0, 0, w, h, null);
+                    g.dispose();
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    ImageIO.write(dst, "jpg", out);
+                    dados = out.toByteArray();
+                    mime = "image/jpeg";
+                }
+            } catch (Exception ignorado) { }
+            byte[] sha = java.security.MessageDigest.getInstance("SHA-256").digest(dados);
+            String token = Base64.getUrlEncoder().withoutPadding().encodeToString(sha); // base64 "de upload": url-safe, sem '='
+
+            // Servidor de mídia: autorização e endereços vêm da conexão de mídia da biblioteca (campo privado).
+            Object conn = null;
+            for (Class<?> c = api.getClass(); c != null && conn == null; c = c.getSuperclass()) {
+                try { java.lang.reflect.Field f = c.getDeclaredField("mediaConnectionService"); f.setAccessible(true); conn = f.get(api); }
+                catch (NoSuchFieldException ignorado) { }
+            }
+            if (!(conn instanceof com.github.auties00.cobalt.media.MediaConnectionService mcs)) throw new IllegalStateException("conexão de mídia indisponível");
+            String auth = java.net.URLEncoder.encode(mcs.auth(), java.nio.charset.StandardCharsets.UTF_8);
+            List<String> hosts = new ArrayList<>();
+            mcs.hosts().forEach(x -> { if (x.hostname() != null && !hosts.contains(x.hostname())) hosts.add(x.hostname()); });
+            if (hosts.isEmpty()) hosts.add("mmg.whatsapp.net");
+            var http = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(15)).build();
+            final byte[] corpo = dados;
+            Map<String, Object> r = null;
+            String ultimoErro = "";
+            for (String host : hosts) {
+                String up = "https://" + host + "/newsletter/newsletter-image/" + token + "?auth=" + auth + "&token=" + token + "&server_thumb_gen=1";
+                try {
+                    var resp = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(up)).timeout(java.time.Duration.ofSeconds(60))
+                                    .header("Content-Type", "application/octet-stream").header("Origin", "https://web.whatsapp.com")
+                                    .POST(java.net.http.HttpRequest.BodyPublishers.ofByteArray(corpo)).build(),
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                    Map<String, Object> j = null;
+                    try { j = Texto.mapa(Http.JSON.readValue(resp.body(), Object.class)); } catch (Exception ignorado) { }
+                    if (resp.statusCode() / 100 == 2 && j != null && j.get("direct_path") != null) { r = j; break; }
+                    String e = "HTTP " + resp.statusCode() + " " + resp.body();
+                    ultimoErro = e.substring(0, Math.min(200, e.length()));
+                } catch (java.io.IOException e) { ultimoErro = e.getMessage(); }
+            }
+            if (r == null) throw new IllegalStateException("a foto não subiu para o canal: " + ultimoErro);
+            String handle = r.get("handle") == null ? null : String.valueOf(r.get("handle"));
+            Map<String, Object> ti = Texto.mapa(r.get("thumbnail_info"));
+            String thumbPath = Texto.str(ti.get("thumbnail_direct_path")), thumbSha = Texto.str(ti.get("thumbnail_sha256"));
+            // Como o WhatsApp Web: só caminho direto, sha e a miniatura gerada pelo servidor. Com "url" o canal recusa (erro 479).
+            ImageMessage img = new ImageMessageBuilder()
+                    .mimetype(mime).caption(legenda).mediaSha256(sha).mediaSize((long) dados.length)
+                    .mediaDirectPath(Texto.str(r.get("direct_path"))).build();
+            if (thumbPath != null) img.setThumbnailDirectPath(thumbPath);
+            if (thumbSha != null) img.setThumbnailSha256(Base64.getDecoder().decode(thumbSha));
+            Jid canal = Jid.of(jid);
+            Newsletter n = api.store().chatStore().findNewsletterByJid(canal).orElse(null);
+            int serverId = n == null ? 0 : n.newestMessage().map(m -> m.serverId()).orElse(0);
+            var key = new com.github.auties00.cobalt.wire.core.message.MessageKeyBuilder()
+                    .id(com.github.auties00.cobalt.message.send.id.MessageIdGenerator.generate(
+                            com.github.auties00.cobalt.message.send.id.MessageIdVersion.V2, api.store().accountStore().jid().orElseThrow()))
+                    .parentJid(canal).fromMe(true).build();
+            info = new com.github.auties00.cobalt.wire.linked.newsletter.NewsletterMessageInfoBuilder()
+                    .key(key).serverId(serverId).timestamp(Instant.now()).message(LinkedMessageContainer.of(img))
+                    .status(com.github.auties00.cobalt.wire.core.message.MessageStatus.PENDING).build();
+            if (handle != null) info.setMediaHandle(handle);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception e) {
+            // Falhou antes do envio (foto, upload): nada saiu, quem chamou manda só o texto.
+            s.log("Canal sem foto (não consegui preparar/subir a imagem): " + e.getMessage());
+            log.warn("[canal] foto não preparada para {}: {}", jid, e.toString());
+            return false;
+        }
+        // Daqui em diante, erro propaga (a oferta pode ter saído; não reenviar em texto).
+        // Pelo serviço de mensagens (campo privado) para ler a resposta do canal: recusa (ex.: erro 479) não publica nada.
+        final var pronta = info;
+        Object ms = null;
+        for (Class<?> c = api.getClass(); c != null && ms == null; c = c.getSuperclass()) {
+            try { java.lang.reflect.Field f = c.getDeclaredField("messageService"); f.setAccessible(true); ms = f.get(api); }
+            catch (NoSuchFieldException | RuntimeException ignorado) { }
+        }
+        if (!(ms instanceof com.github.auties00.cobalt.message.MessageService servico)) {
+            enviaComPrazo(() -> { api.sendMessage(pronta); return null; }, 60);
+            return true;
+        }
+        com.github.auties00.cobalt.ack.AckResult[] ack = new com.github.auties00.cobalt.ack.AckResult[1];
+        enviaComPrazo(() -> { ack[0] = servico.send(pronta); return null; }, 60);
+        if (ack[0] != null && ack[0].error().isPresent()) {
+            s.log("O canal recusou a foto (erro " + ack[0].error().getAsInt() + "), vai só o texto.");
+            log.warn("[canal] foto recusada em {}: erro {}", jid, ack[0].error().getAsInt());
+            return false;
+        }
+        return true;
     }
 
     // ---------- canais do WhatsApp (newsletter) ----------
