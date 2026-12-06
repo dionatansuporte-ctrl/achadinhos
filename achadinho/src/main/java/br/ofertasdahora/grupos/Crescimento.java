@@ -27,7 +27,8 @@ public class Crescimento {
 
     private static void soma(Map<String, Object> m, String k) { m.put(k, (Integer) m.get(k) + 1); }
 
-    public Map<String, Object> quadro(String period, String groupId, Map<String, String> nomes) {
+    /** `meus`: só esses grupos aparecem (pedido do usuário em 2026-12-06: grupos de outras pessoas não entram). */
+    public Map<String, Object> quadro(String period, String groupId, Map<String, String> nomes, Set<String> meus) {
         ZoneId z = ZoneId.of(Agenda.TZ);
         LocalDate hoje = LocalDate.now(z);
         int dias = switch (period) { case "today" -> 0; case "yesterday" -> 1; case "7d" -> 6; default -> 29; };
@@ -43,6 +44,7 @@ public class Crescimento {
             String k = CHAVE.get(String.valueOf(e.get("kind")));
             if (k == null) continue;
             String gid = (String) e.get("groupId");
+            if (!meus.contains(gid)) continue;
             Map<String, Object> g = porGrupo.computeIfAbsent(gid, x -> { Map<String, Object> m = vazio(); m.put("name", null); return m; });
             if (e.get("groupName") != null) g.put("name", e.get("groupName"));
             soma(g, k);
@@ -59,7 +61,7 @@ public class Crescimento {
             groups.add(m);
         });
         // Grupos atuais sem nenhum movimento também aparecem, com zero.
-        nomes.forEach((id, nome) -> { if (!porGrupo.containsKey(id)) { Map<String, Object> m = new LinkedHashMap<>(); m.put("id", id); m.put("name", nome); m.putAll(vazio()); groups.add(m); } });
+        nomes.forEach((id, nome) -> { if (meus.contains(id) && !porGrupo.containsKey(id)) { Map<String, Object> m = new LinkedHashMap<>(); m.put("id", id); m.put("name", nome); m.putAll(vazio()); groups.add(m); } });
         groups.sort((a, b) -> {
             int d = ((Integer) b.get("link") + (Integer) b.get("added")) - ((Integer) a.get("link") + (Integer) a.get("added"));
             return d != 0 ? d : String.valueOf(a.get("name")).compareToIgnoreCase(String.valueOf(b.get("name")));

@@ -123,12 +123,12 @@ public class WhatsApp {
         for (WaSessao s : ordenadas()) if (s.temSessao()) s.conecta();
     }
 
-    /** Vigia: desconectado com sessão salva e sem nova tentativa marcada reconecta. */
+    /** Vigia: desconectado com sessão salva, ou conexão que morreu sem aviso, reconecta (ver WaSessao.confere). */
     @Scheduled(fixedDelay = 60_000, initialDelay = 90_000)
     public void vigia() {
         if (pausado()) return;
         for (WaSessao s : sessoes.values()) {
-            if (!s.manualLogout && "disconnected".equals(s.status) && s.temSessao()) { s.log("Estava desconectado com a sessão salva; reconectando."); s.conecta(); }
+            try { s.confere(); } catch (RuntimeException e) { s.log("Vigia falhou: " + e.getMessage()); }
         }
     }
 
@@ -543,6 +543,12 @@ public class WhatsApp {
     private void enviaCartaoDireto(WaSessao s, LinkedWhatsAppClient api, String jid, String texto, Map<String, Object> card) throws Exception {
         String url = Texto.str(card.get("url")), title = Texto.str(card.get("title")), desc = Texto.str(card.get("description")), img = Texto.str(card.get("imageUrl"));
         String body = url != null && !texto.contains(url) ? texto.stripTrailing() + "\n" + url : texto;
+        // Canal do WhatsApp: a biblioteca recusa texto com prévia de link ("Invalid message type"); o listão de
+        // cupons (cartão sem foto) falhava sempre no canal. Lá vai como texto simples, com o link no corpo.
+        if (jid.endsWith("@newsletter")) {
+            enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(body)), 60);
+            return;
+        }
         ExtendedTextMessageBuilder b = new ExtendedTextMessageBuilder().text(body).description(desc == null ? "" : desc);
         if (url != null) b.matchedText(url);
         if (title != null) b.title(title);
@@ -822,7 +828,42 @@ public class WhatsApp {
             default -> null;
         };
         if (kind == null) return;
-        Instant at = info.timestamp().orElse(Instant.now());
+        registraMovimento(groupId, membros, kind, info.timestamp().orElse(Instant.now()));
+    }
+
+    /**
+     * Aviso de grupo do WhatsApp ("w:gp2"): &lt;add&gt; (entrou pelo link ou foi adicionado), &lt;remove&gt;/&lt;leave&gt;
+     * (saiu ou foi removido), cada um com &lt;participant jid=...&gt;. Mesmas regras da mensagem de sistema acima.
+     * Vários números no mesmo grupo recebem o mesmo aviso: o banco ignora a repetição (groupId, member, kind, at).
+     */
+    void avisoGrupo(WaSessao s, com.github.auties00.cobalt.stanza.model.Stanza st) {
+        try {
+            if (!"notification".equals(st.description()) || !"w:gp2".equals(st.getAttributeAsString("type", ""))) return;
+            String groupId = st.getAttributeAsJid("from").map(j -> j.withoutData().toString()).orElse("");
+            if (!groupId.endsWith("@g.us")) return;
+            String autor = st.getAttributeAsJid("participant").map(j -> j.withoutData().toString()).orElse(null);
+            long t = st.getAttributeAsLong("t", 0L);
+            Instant at = t > 0 ? Instant.ofEpochSecond(t) : Instant.now();
+            for (com.github.auties00.cobalt.stanza.model.Stanza acao : st.children()) {
+                String tag = acao.description();
+                if (!"add".equals(tag) && !"remove".equals(tag) && !"leave".equals(tag)) continue;
+                List<String> membros = acao.streamChildren("participant")
+                        .map(p -> p.getAttributeAsJid("jid").map(j -> j.withoutData().toString()).orElse(null))
+                        .filter(Objects::nonNull).toList();
+                if (membros.isEmpty()) continue;
+                boolean proprio = autor == null || membros.contains(autor);
+                String reason = acao.getAttributeAsString("reason", "");
+                String kind = "add".equals(tag)
+                        ? (proprio || reason.equals("invite") || reason.contains("link") ? "LINK" : "ADDED")
+                        : ("leave".equals(tag) || proprio ? "LEFT" : "REMOVED");
+                registraMovimento(groupId, membros, kind, at);
+            }
+        } catch (RuntimeException e) {
+            log.warn("[whatsapp] aviso de grupo: {}", e.getMessage());
+        }
+    }
+
+    private void registraMovimento(String groupId, List<String> membros, String kind, Instant at) {
         for (String m : membros) {
             try {
                 db.executa("""

@@ -114,6 +114,8 @@ public class Protecao {
         String reason = null, nome = null;
         try {
             WhatsApp.MembrosGrupo g = wa.membrosParaProtecao(m.groupId());
+            // Grupo de outra pessoa (nenhum número nosso é admin): não dá para remover, nem é nosso para proteger.
+            if (!g.admin()) return;
             nome = g.name();
             String k = m.member().split("@")[0];
             WhatsApp.InfoMembro info = g.members().stream().filter(x -> x.id().split("@")[0].equals(k) || k.equals(x.phone())).findFirst().orElse(null);

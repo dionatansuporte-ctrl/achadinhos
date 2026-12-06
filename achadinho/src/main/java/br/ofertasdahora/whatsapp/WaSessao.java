@@ -167,7 +167,35 @@ public class WaSessao {
         LinkedWhatsAppClient old = cliente;
         cliente = null;
         api = null;
-        if (old != null) { try { old.disconnect(); } catch (Exception ignorado) { } }
+        // Com prazo: numa conexão travada o disconnect() da biblioteca pode não voltar nunca.
+        if (old != null) { try { WhatsApp.comPrazo(() -> { old.disconnect(); return null; }, 20); } catch (Exception ignorado) { } }
+    }
+
+    private static final long PARADA_MAX_MS = 3 * 60_000;
+    private volatile long paradaDesde;
+
+    /**
+     * Vigia (a cada minuto). Além do "desconectado com sessão salva", pega a conexão que morreu SEM aviso da
+     * biblioteca: em 14/11/2026 o estado ficou "connected" com o cliente fora do ar por 3 dias, nenhum
+     * "Conexão caiu" foi registrado e nada religou (as ofertas esperaram 6 h e falharam). Também pega o
+     * "connecting" que não sai do lugar. Parada por mais de 3 min: descarta o cliente e conecta do zero.
+     */
+    void confere() {
+        if (manualLogout || !temSessao() || "qr".equals(status)) { paradaDesde = 0; return; }
+        synchronized (trava) { if (tentativa != null) { paradaDesde = 0; return; } }
+        if ("disconnected".equals(status)) { paradaDesde = 0; log("Estava desconectado com a sessão salva; reconectando."); conecta(); return; }
+        LinkedWhatsAppClient c = cliente;
+        boolean viva;
+        try { viva = "connected".equals(status) && c != null && c.isConnected(); } catch (RuntimeException e) { viva = false; }
+        if (viva) { paradaDesde = 0; return; }
+        long agora = System.currentTimeMillis();
+        if (paradaDesde == 0) { paradaDesde = agora; return; }
+        if (agora - paradaDesde < PARADA_MAX_MS) return;
+        paradaDesde = 0;
+        log("Conexão parada há mais de 3 min sem aviso (estado \"" + status + "\"); religando do zero.");
+        fecha();
+        status = "disconnected"; connectedAt = null;
+        conecta();
     }
 
     private int proximaEspera() { return ESPERAS[Math.min(falhas++, ESPERAS.length - 1)]; }
@@ -210,6 +238,9 @@ public class WaSessao {
         c.addLoggedInListener(x -> { if (cliente == c) { api = c; aoConectar(c); } });
         c.addDisconnectedListener((x, reason) -> { if (cliente == c) aoCair(reason); });
         c.addNewMessageListener((x, info) -> { if (cliente == c) dono.recebeu(this, info); });
+        // Entrou/saiu do grupo: na Cobalt 0.1.0 o aviso só atualiza a lista de membros (não vira mensagem de sistema),
+        // então é lido direto do aviso "w:gp2" do WhatsApp. Sem isso nada era gravado desde a troca para o Java.
+        c.addNodeReceivedListener((x, st) -> { if (cliente == c) dono.avisoGrupo(this, st); });
     }
 
     private void aoConectar(LinkedWhatsAppClient c) {

@@ -38,10 +38,43 @@ public class BuscaController {
     }
 
     @GetMapping("/api/categories/search")
-    public Map<String, Object> categorias(@RequestParam String q) {
+    public Map<String, Object> categorias(@RequestParam String q, HttpServletRequest req) {
         String t = q.trim();
         if (t.length() < 2 || t.length() > 80) throw ErroHttp.invalido("Digite de 2 a 80 caracteres.");
-        return categorias.procura(t, 40);
+        Map<String, Object> out = new LinkedHashMap<>(categorias.procura(t, 40));
+        List<Map<String, Object>> grupos = new ArrayList<>();
+        for (Object o : Texto.lista(out.get("groups"))) grupos.add(new LinkedHashMap<>(Texto.mapa(o)));
+        // Categoria sem subcategoria (ex.: "Perfumes") virava um botão só: completa com os termos mais procurados dela.
+        String userId = Usuario.de(req).id();
+        List<String> palavrasQ = new ArrayList<>();
+        for (String w : Texto.palavras(t)) if (w.length() >= 3) palavrasQ.add(w.length() >= 6 ? w.substring(0, w.length() - 2) : w);
+        LinkedHashSet<String> ligados = new LinkedHashSet<>();
+        int consultas = 0;
+        for (Map<String, Object> g : grupos) {
+            if (consultas >= 3) break;
+            if (!Texto.lista(g.get("children")).isEmpty()) continue;
+            String id = String.valueOf(g.get("id"));
+            if (!id.matches("MLB\\d+")) continue;
+            consultas++;
+            List<String> trends;
+            try { trends = ml.tendencias(userId, id, 30); } catch (RuntimeException e) { continue; }
+            List<Map<String, Object>> filhos = new ArrayList<>();
+            for (String k : trends) {
+                filhos.add(new LinkedHashMap<>(Map.of("id", "t:" + k, "name", k)));
+                String kf = Texto.fold(k);
+                if (palavrasQ.stream().anyMatch(kf::contains)) ligados.add(k);
+            }
+            g.put("children", filhos);
+        }
+        // Primeiro grupo: o que foi digitado ("perfume importado"), com os mais procurados que têm essas palavras.
+        Map<String, Object> digitado = new LinkedHashMap<>();
+        digitado.put("id", "busca"); digitado.put("name", t); digitado.put("path", List.of("O que você digitou"));
+        List<Map<String, Object>> filhosDigitado = new ArrayList<>();
+        for (String k : ligados) if (!Texto.fold(k).equals(Texto.fold(t))) filhosDigitado.add(new LinkedHashMap<>(Map.of("id", "d:" + k, "name", k)));
+        digitado.put("children", filhosDigitado);
+        grupos.add(0, digitado);
+        out.put("groups", grupos);
+        return out;
     }
 
     @PostMapping("/api/shopee/search")

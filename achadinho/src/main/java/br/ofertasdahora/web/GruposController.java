@@ -64,11 +64,23 @@ public class GruposController {
     // ---------- quadro de entradas ----------
 
     @GetMapping("/api/whatsapp/groups/growth")
-    public Map<String, Object> entradas(@RequestParam(defaultValue = "7d") String period, @RequestParam(required = false) String groupId) {
+    public Map<String, Object> entradas(@RequestParam(defaultValue = "7d") String period, @RequestParam(required = false) String groupId, HttpServletRequest req) {
         String p = Crescimento.PERIODOS.containsKey(period) ? period : "7d";
+        // Só os grupos do usuário (pedido em 2026-12-06): cadastrados como canal no sistema ou em que um dos números
+        // dele é administrador. Grupos de outras pessoas, em que o número só participa, ficam de fora.
+        Set<String> meus = new HashSet<>();
+        for (Map<String, Object> c : db.lista("SELECT destination FROM \"Channel\" WHERE \"userId\" = :p0 AND type = 'WHATSAPP_GROUP' AND destination LIKE '%@g.us'", Usuario.de(req).id()))
+            meus.add(String.valueOf(c.get("destination")));
         Map<String, String> nomes = new LinkedHashMap<>();
-        if (wa.algumConectado()) { try { for (WhatsApp.Grupo g : wa.grupos()) nomes.put(g.id(), g.name()); } catch (RuntimeException ignorado) { } }
-        return crescimento.quadro(p, groupId == null || groupId.isBlank() ? null : groupId, nomes);
+        if (wa.algumConectado()) {
+            try {
+                for (WhatsApp.Grupo g : wa.grupos()) {
+                    if (!g.admins().isEmpty()) meus.add(g.id());
+                    if (meus.contains(g.id())) nomes.put(g.id(), g.name());
+                }
+            } catch (RuntimeException ignorado) { }
+        }
+        return crescimento.quadro(p, groupId == null || groupId.isBlank() ? null : groupId, nomes, meus);
     }
 
     // ---------- proteção ----------

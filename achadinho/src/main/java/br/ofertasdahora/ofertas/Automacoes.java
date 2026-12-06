@@ -21,6 +21,10 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class Automacoes {
     private static final int MAX_PAGINAS = 5;
+    /** Sem nada novo: quantas listas de termos a mais (próximos blocos do rodízio) e páginas em cada uma. */
+    private static final int LISTAS_EXTRAS = 3, PAGINAS_LISTA_EXTRA = 2;
+    /** Repetição para cobrir a falta: o produto precisa ter saído no grupo há pelo menos 6 h. */
+    private static final long REPETIR_FALTA_MS = 6 * 3_600_000L;
     public static final int REPETIR_APOS_DIAS = 3;
     private static final long MODELO_MS = 2 * 3_600_000L;
     private static final long TIPO_MS = 2 * 3_600_000L;
@@ -192,27 +196,54 @@ public class Automacoes {
         };
         java.util.function.Supplier<String> modelNote = () -> skippedModel[0] > 0 ? " (" + skippedModel[0] + " do mesmo modelo em outro anúncio: menos de 2 h ou mesmo preço)" : "";
 
+        RuntimeException[] erroBusca = {null};
         if (Busca.temBusca(rules)) {
             Set<String> seen = new HashSet<>();
             Map<String, Object> rule = new HashMap<>(Texto.mapa(rules.get("shopeeSearch")));
             Double minDiscount = Texto.numero(rules.get("minDiscount"));
             if (minDiscount != null) rule.put("minDiscount", minDiscount.intValue()); else rule.remove("minDiscount");
             // Rodízio de termos: o nº de rodadas anteriores diz qual bloco de termos usar agora.
-            rule.put("keywordCursor", limpeza.rodadas(automationId));
+            int cursor = limpeza.rodadas(automationId);
+            rule.put("keywordCursor", cursor);
             for (int page = 1; page <= MAX_PAGINAS && fresh.stream().filter(Automacoes::temDesconto).count() < wanted; page++) {
                 List<Map<String, Object>> found;
                 try { found = busca.sincroniza(userId, rule, (String) a.get("listId"), page); }
                 catch (RuntimeException e) {
+                    // A busca falhou (ex.: Mercado Livre bloqueou o preço): não derruba a rodada; mais abaixo saem de novo
+                    // as ofertas já enviadas da lista. Sem nenhuma para reenviar, o erro sobe.
                     log(automationId, "SEARCH", "ERROR", Busca.nomeLojas(rule) + ": " + e.getMessage());
-                    throw e;
+                    erroBusca[0] = e;
+                    break;
                 }
                 if (found.isEmpty()) break;
                 List<Map<String, Object>> novos = found.stream().filter(p -> seen.add((String) p.get("id"))).toList();
                 if (novos.isEmpty()) break;
                 novos.forEach(consider);
             }
+            // Nada novo nesta lista de termos (pedido do usuário em 2026-12-06): antes de repetir, busca uma lista
+            // nova de ofertas nos próximos blocos do rodízio. Erro aqui não derruba a rodada (a 1ª busca já valeu).
+            int listasExtras = 0;
+            Busca.Janela jan = Busca.janela(rule);
+            if (jan.total() > jan.size()) {
+                int maxListas = Math.min(LISTAS_EXTRAS, (int) Math.ceil(jan.total() / (double) jan.size()) - 1);
+                for (int w = 1; w <= maxListas && fresh.size() + repeats.size() < wanted; w++) {
+                    Map<String, Object> outra = new HashMap<>(rule);
+                    outra.put("keywordCursor", cursor + w);
+                    listasExtras++;
+                    for (int page = 1; page <= PAGINAS_LISTA_EXTRA && fresh.size() + repeats.size() < wanted; page++) {
+                        List<Map<String, Object>> found;
+                        try { found = busca.sincroniza(userId, outra, (String) a.get("listId"), page); }
+                        catch (RuntimeException e) { break; }
+                        if (found.isEmpty()) break;
+                        List<Map<String, Object>> novos = found.stream().filter(p -> seen.add((String) p.get("id"))).toList();
+                        if (novos.isEmpty()) break;
+                        novos.forEach(consider);
+                    }
+                }
+            }
             log(automationId, "SEARCH", "OK", Busca.nomeLojas(rule) + ": " + fresh.size() + " produto(s) novos" + (repeats.isEmpty() ? "" : " + " + repeats.size() + " liberado(s) para repetir")
-                    + " para \"" + Busca.descreve(rule) + "\"" + (skipped[0] > 0 ? ", " + skipped[0] + " já enviados ignorados" + modelNote.get() : "") + ".");
+                    + " para \"" + Busca.descreve(rule) + "\"" + (listasExtras > 0 ? " + " + listasExtras + " lista(s) nova(s) de termos" : "")
+                    + (skipped[0] > 0 ? ", " + skipped[0] + " já enviados ignorados" + modelNote.get() : "") + ".");
         } else {
             List<Map<String, Object>> products = a.get("listId") != null
                     ? db.lista("SELECT p.* FROM \"ListProduct\" lp JOIN \"Product\" p ON p.id = lp.\"productId\" WHERE lp.\"listId\" = :p0 AND p.active", a.get("listId"))
@@ -231,12 +262,32 @@ public class Automacoes {
             chosen.addAll(pickVaried.apply(fonte, wanted - chosen.size()));
         }
         Set<Map<String, Object>> forced = Collections.newSetFromMap(new IdentityHashMap<>());
-        if (chosen.isEmpty() && repeatAfterDays > 0) {
+        // Sem nada novo nem nas listas extras: repete o enviado há mais tempo (com os dados da busca de agora) para o
+        // grupo não ficar sem oferta. Vale também com "Nunca repetir" (pedido do usuário em 2026-12-06), mas nada
+        // enviado há menos de 6 h volta, para o grupo não ver a mesma oferta seguida.
+        if (chosen.isEmpty()) {
             java.util.function.ToLongFunction<Map<String, Object>> lastAny = p -> h.sentChannels(p).stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
-            recent.stream().filter(p -> !h.sentChannels(p).isEmpty())
+            recent.stream().filter(p -> !h.sentChannels(p).isEmpty() && now - lastAny.applyAsLong(p) >= REPETIR_FALTA_MS)
                     .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(lastAny))
                     .limit(perRun == null ? 1 : perRun).forEach(p -> { forced.add(p); chosen.add(p); });
         }
+        // A busca não trouxe nada (loja fora do ar ou, desde 23/11/2026, Mercado Livre sem preço): saem de novo as
+        // ofertas já enviadas, guardadas na lista da automação (pedido do usuário em 2026-12-06, "em todos os
+        // grupos"). Uma por vez, a que saiu há mais tempo primeiro; nada enviado no grupo há menos de 6 h.
+        // O preço é o da última consulta (pode estar desatualizado; o modelo já avisa que a promoção pode mudar).
+        Map<Map<String, Object>, List<Map<String, Object>>> destinoGuardado = new IdentityHashMap<>();
+        if (chosen.isEmpty() && a.get("listId") != null) {
+            java.util.function.Function<Map<String, Object>, List<Map<String, Object>>> livres = p -> channels.stream().filter(c -> {
+                Long t = h.lastSentAt(p, (String) c.get("id"));
+                return t == null || (t != Long.MAX_VALUE && now - t >= REPETIR_FALTA_MS);
+            }).toList();
+            java.util.function.ToLongFunction<Map<String, Object>> ultimo = p -> channels.stream().mapToLong(c -> { Long t = h.lastSentAt(p, (String) c.get("id")); return t == null ? 0 : t; }).max().orElse(0);
+            List<Map<String, Object>> guardados = db.lista("SELECT p.* FROM \"ListProduct\" lp JOIN \"Product\" p ON p.id = lp.\"productId\" WHERE lp.\"listId\" = :p0 AND p.active AND p.price IS NOT NULL AND p.\"affiliateUrl\" IS NOT NULL ORDER BY p.\"updatedAt\" DESC LIMIT 3000", a.get("listId"));
+            guardados.stream().filter(p -> passaRegras(p, rules) && !livres.apply(p).isEmpty())
+                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(ultimo))
+                    .limit(perRun == null ? 1 : perRun).forEach(p -> { destinoGuardado.put(p, livres.apply(p)); forced.add(p); chosen.add(p); });
+        }
+        if (chosen.isEmpty() && erroBusca[0] != null) throw erroBusca[0];
         int repeated = (int) chosen.stream().filter(h::isRepeat).count();
         List<Map<String, Object>> coupons = chosen.isEmpty() ? List.of() : cupons.paraProdutos(userId);
         int jobs = 0;
@@ -251,7 +302,7 @@ public class Automacoes {
             String template = Texto.vazio(Texto.str(a.get("template"))) ? Modelo.padrao() : Texto.str(a.get("template"));
             String text = Modelo.renderiza(template, offer);
             Map<String, Object> card = asCard ? Modelo.cartao(offer, Texto.str(p.get("imageUrl"))) : null;
-            for (Map<String, Object> c : forced.contains(p) ? h.sentChannels(p) : h.pendingChannels(p)) {
+            for (Map<String, Object> c : destinoGuardado.containsKey(p) ? destinoGuardado.get(p) : forced.contains(p) ? h.sentChannels(p) : h.pendingChannels(p)) {
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("title", p.get("title")); payload.put("text", text); payload.put("affiliateUrl", p.get("affiliateUrl")); payload.put("imageUrl", p.get("imageUrl"));
                 payload.put("price", offer.price); // para a regra "mesmo modelo só volta com preço diferente"
@@ -265,7 +316,10 @@ public class Automacoes {
         String varietyNote = heldForVariety[0] > 0 ? " " + heldForVariety[0] + " produto(s) do mesmo tipo de algo enviado há menos de 2 h ficaram para depois." : "";
         String fillerNote = fillers[0] > 0 ? " " + fillers[0] + " produto(s) do mesmo tipo de algo recente saíram mesmo assim, por faltar variedade." : "";
         String message = jobs > 0 && !forced.isEmpty()
-                ? "Nada novo na busca: para não ficar sem envio, " + forced.size() + " produto(s) enviado(s) há mais tempo saíram de novo, com dados atualizados → " + jobs + " envio(s)."
+                ? (destinoGuardado.isEmpty()
+                    ? "Nada novo na busca: para não ficar sem envio, " + forced.size() + " produto(s) enviado(s) há mais tempo saíram de novo, com dados atualizados → " + jobs + " envio(s)."
+                    : (erroBusca[0] != null ? "A busca falhou (" + erroBusca[0].getMessage() + ")" : "A busca não trouxe ofertas") + ": para não ficar sem envio, " + forced.size()
+                      + " oferta(s) já enviada(s) antes saíram de novo, com o preço da última consulta → " + jobs + " envio(s).")
                 : jobs > 0
                 ? chosen.size() + " produto(s) → " + jobs + " envio(s) em " + channels.size() + " grupo(s)." + (repeated > 0 ? " " + repeated + " repetido(s) após " + repeatAfterDays + " dia(s), com dados atualizados." : "")
                   + (skipped[0] > 0 ? " " + skipped[0] + " produto(s) enviados " + repeatNote + " foram pulados" + modelNote.get() + "." : "") + varietyNote + fillerNote

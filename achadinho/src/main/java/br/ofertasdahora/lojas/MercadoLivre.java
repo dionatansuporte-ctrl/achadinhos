@@ -46,6 +46,12 @@ public class MercadoLivre {
     private final ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
     // O refresh_token do ML vale uma vez só: várias buscas em paralelo não podem renovar ao mesmo tempo.
     private final ConcurrentHashMap<String, Object> travas = new ConcurrentHashMap<>();
+    // Desde ~23/11/2026 o ML responde 403 (PolicyAgent) em /products/{id}/items, a única fonte de preço. Sem preço
+    // não há oferta (o usuário quer preço e desconto na mensagem): a busca avisa com erro claro em vez de devolver
+    // "0 produtos", e por 1 h nem chama a API (centenas de chamadas inúteis por hora viravam 429).
+    private static final long PRECO_BLOQUEADO_MS = 3_600_000L;
+    private static final String PRECO_BLOQUEADO = "O Mercado Livre bloqueou a consulta de preço para este aplicativo (403), então não dá para montar ofertas com preço e desconto. A conta está conectada; o bloqueio é do lado do Mercado Livre.";
+    private volatile long precoBloqueadoEm = 0;
 
     public MercadoLivre(Configuracoes cfg, Db db) {
         this.cfg = cfg;
@@ -303,6 +309,8 @@ public class MercadoLivre {
     /** Entre os anúncios do produto, o mais barato (novo). */
     private Anuncio maisBarato(String token, String productId) {
         Http.Resposta r = get("/products/" + productId + "/items?limit=50", token);
+        if (r.status() == 403) precoBloqueadoEm = System.currentTimeMillis();
+        else if (r.status() == 200) precoBloqueadoEm = 0;
         if (r.status() != 200) return null;
         Anuncio best = null;
         for (Object o : Texto.lista(r.mapa().get("results"))) {
@@ -332,6 +340,7 @@ public class MercadoLivre {
         String k = keyword == null ? "" : keyword.trim();
         String cat = categoryId == null ? "" : categoryId.trim();
         if (k.isEmpty() && cat.isEmpty()) throw new IllegalStateException("Informe uma palavra-chave ou categoria para buscar no Mercado Livre.");
+        if (System.currentTimeMillis() - precoBloqueadoEm < PRECO_BLOQUEADO_MS) throw new IllegalStateException(PRECO_BLOQUEADO);
         String token = token(userId);
         String sufixo = cfg.get("ML_AFFILIATE_SUFFIX");
         int lim = Math.min(Math.max(limit <= 0 ? 10 : limit, 1), 50);
@@ -365,6 +374,8 @@ public class MercadoLivre {
         if (produtos.isEmpty()) return List.of();
 
         List<Anuncio> anuncios = paralelo(produtos, 5, p -> maisBarato(token, p.id));
+        if (anuncios.stream().allMatch(java.util.Objects::isNull) && System.currentTimeMillis() - precoBloqueadoEm < PRECO_BLOQUEADO_MS)
+            throw new IllegalStateException(PRECO_BLOQUEADO);
         List<Oferta> ofertas = new ArrayList<>();
         for (int i = 0; i < produtos.size(); i++) {
             Catalogo p = produtos.get(i);

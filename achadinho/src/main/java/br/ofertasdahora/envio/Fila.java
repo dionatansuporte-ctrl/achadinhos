@@ -72,6 +72,7 @@ public class Fila {
         } catch (RuntimeException e) {
             log.error("Fila: erro ao buscar envios: {}", e.getMessage());
         }
+        ultimoTick = System.currentTimeMillis();
     }
 
     /** A cada 2 min: devolve à fila o envio que ficou preso em PROCESSING sem estar rodando. */
@@ -104,11 +105,59 @@ public class Fila {
         } catch (RuntimeException ignorado) { }
     }
 
+    // ---------- reinício automático (pedido do usuário em 2026-11-17) ----------
+    // 40 min tentando enviar sem nenhum envio dar certo, ou 40 min com a fila travada: o Java se encerra e o
+    // OfertasDaHora.exe religa tudo em 10 s (os envios presos voltam para a fila e os que esperavam saem).
+    private static final long REINICIO_MS = 40 * 60_000L;
+    private static final long FALHA_RECENTE_MS = 10 * 60_000L;
+    private final Map<String, Long> inicioDoEnvio = new ConcurrentHashMap<>();
+    private volatile long semSucessoDesde = 0;   // primeira tentativa sem sucesso depois do último envio que saiu
+    private volatile long ultimaFalha = 0;
+    private volatile long ultimoTick = System.currentTimeMillis();
+    private volatile boolean reiniciando = false;
+
+    private void deuCerto() { semSucessoDesde = 0; }
+
+    private void naoSaiu() {
+        long agora = System.currentTimeMillis();
+        if (semSucessoDesde == 0) semSucessoDesde = agora;
+        ultimaFalha = agora;
+    }
+
+    /** Não é synchronized de propósito: precisa rodar mesmo com o tick travado. */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 120_000)
+    public void vigiaReinicio() {
+        if (reiniciando) return;
+        long agora = System.currentTimeMillis();
+        String motivo = null;
+        long desde = semSucessoDesde;
+        if (desde != 0 && agora - desde > REINICIO_MS && agora - ultimaFalha < FALHA_RECENTE_MS)
+            motivo = "há mais de 40 min tentando enviar e nenhuma oferta saiu";
+        else if (agora - ultimoTick > REINICIO_MS)
+            motivo = "a fila de envios está travada há mais de 40 min";
+        else for (Map.Entry<String, Long> e : inicioDoEnvio.entrySet())
+            if (agora - e.getValue() > REINICIO_MS) { motivo = "o envio " + e.getKey() + " está travado há mais de 40 min"; break; }
+        if (motivo == null) return;
+        reiniciando = true;
+        log.error("Reinício automático: {}. O sistema vai religar sozinho e reenviar o que está na fila.", motivo);
+        // Se o desligamento normal travar também, corta à força depois de 20 s.
+        Thread forca = new Thread(() -> { try { Thread.sleep(20_000); } catch (InterruptedException ignorado) { } Runtime.getRuntime().halt(3); }, "reinicio-forcado");
+        forca.setDaemon(true);
+        forca.start();
+        new Thread(() -> System.exit(3), "reinicio").start();
+    }
+
     private void roda(String jobId) {
+        inicioDoEnvio.put(jobId, System.currentTimeMillis());
+        try { roda2(jobId); } finally { inicioDoEnvio.remove(jobId); }
+    }
+
+    private void roda2(String jobId) {
         try {
             executa(jobId);
             if (esperandoAvisado.remove(jobId)) log.info("Envio {} saiu depois que o serviço voltou.", jobId);
         } catch (Exception e) {
+            naoSaiu();
             try { db.executa("UPDATE \"PromotionJob\" SET status = 'FAILED', \"errorMessage\" = :p1 WHERE id = :p0 AND status = 'PROCESSING'", jobId, Texto.corta(String.valueOf(e.getMessage()), 500)); } catch (RuntimeException ignorado) { }
             String r;
             try { r = novaTentativa(jobId, e); } catch (RuntimeException x) { r = "failed"; }
@@ -182,6 +231,7 @@ public class Fila {
             // Pode ter saído (o serviço demorou a confirmar). Não tenta de novo: oferta repetida no grupo é pior que uma a menos.
             try { db.executa("UPDATE \"PromotionJob\" SET status = 'FAILED', \"errorMessage\" = :p1 WHERE id = :p0", jobId, Texto.corta(e.getMessage(), 500)); } catch (RuntimeException ignorado) { }
             log.warn("[envio] {} sem confirmação: {}", jobId, e.getMessage());
+            naoSaiu();
             return;
         } catch (Exception e) {
             try { db.executa("UPDATE \"PromotionJob\" SET status = 'FAILED', \"errorMessage\" = :p1 WHERE id = :p0", jobId, Texto.corta(String.valueOf(e.getMessage()), 500)); } catch (RuntimeException ignorado) { }
@@ -192,6 +242,7 @@ public class Fila {
             throw e;
         }
         // Já saiu: daqui em diante um erro do banco NÃO pode virar FAILED, senão manda em dobro.
+        deuCerto();
         try {
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("status", "SENT"); d.put("sentAt", Instant.now()); d.put("errorMessage", null);
