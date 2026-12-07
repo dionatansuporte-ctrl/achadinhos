@@ -116,9 +116,12 @@ public class Automacoes {
                 List<String> mine = listingKeys(p, channelId);
                 Enviado best = null;
                 for (Enviado h : titleHist.getOrDefault(channelId, List.of())) {
-                    if (h.listing.stream().anyMatch(mine::contains)) continue;
+                    if (best != null && h.t <= best.t) continue; // só interessa o mais recente (e poupa a comparação)
                     boolean same = h.key.equals(key) || (words.size() >= 3 && h.words.size() >= 3 && TituloChave.similaridade(words, h.words) >= TituloChave.MESMO_MODELO);
-                    if (same && (best == null || h.t > best.t)) best = h;
+                    if (!same) continue;
+                    boolean meu = false;
+                    for (String k : h.listing) if (mine.contains(k)) { meu = true; break; }
+                    if (!meu) best = h;
                 }
                 return best;
             }
@@ -266,9 +269,17 @@ public class Automacoes {
         // grupo não ficar sem oferta. Vale também com "Nunca repetir" (pedido do usuário em 2026-12-06), mas nada
         // enviado há menos de 6 h volta, para o grupo não ver a mesma oferta seguida.
         if (chosen.isEmpty()) {
-            java.util.function.ToLongFunction<Map<String, Object>> lastAny = p -> h.sentChannels(p).stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
-            recent.stream().filter(p -> !h.sentChannels(p).isEmpty() && now - lastAny.applyAsLong(p) >= REPETIR_FALTA_MS)
-                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(lastAny))
+            // O último envio de cada produto é calculado UMA vez: dentro da ordenação ele era refeito a cada comparação
+            // (histórico inteiro do grupo), a rodada levava minutos e segurava as outras automações na fila do agendador.
+            Map<Map<String, Object>, Long> lastAny = new IdentityHashMap<>();
+            for (Map<String, Object> p : recent) {
+                List<Map<String, Object>> sc = h.sentChannels(p);
+                if (sc.isEmpty()) continue;
+                long t = sc.stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
+                if (now - t >= REPETIR_FALTA_MS) lastAny.put(p, t);
+            }
+            recent.stream().filter(lastAny::containsKey)
+                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(lastAny::get))
                     .limit(perRun == null ? 1 : perRun).forEach(p -> { forced.add(p); chosen.add(p); });
         }
         // A busca não trouxe nada (loja fora do ar ou, desde 23/11/2026, Mercado Livre sem preço): saem de novo as
@@ -277,15 +288,27 @@ public class Automacoes {
         // O preço é o da última consulta (pode estar desatualizado; o modelo já avisa que a promoção pode mudar).
         Map<Map<String, Object>, List<Map<String, Object>>> destinoGuardado = new IdentityHashMap<>();
         if (chosen.isEmpty() && a.get("listId") != null) {
-            java.util.function.Function<Map<String, Object>, List<Map<String, Object>>> livres = p -> channels.stream().filter(c -> {
-                Long t = h.lastSentAt(p, (String) c.get("id"));
-                return t == null || (t != Long.MAX_VALUE && now - t >= REPETIR_FALTA_MS);
-            }).toList();
-            java.util.function.ToLongFunction<Map<String, Object>> ultimo = p -> channels.stream().mapToLong(c -> { Long t = h.lastSentAt(p, (String) c.get("id")); return t == null ? 0 : t; }).max().orElse(0);
             List<Map<String, Object>> guardados = db.lista("SELECT p.* FROM \"ListProduct\" lp JOIN \"Product\" p ON p.id = lp.\"productId\" WHERE lp.\"listId\" = :p0 AND p.active AND p.price IS NOT NULL AND p.\"affiliateUrl\" IS NOT NULL ORDER BY p.\"updatedAt\" DESC LIMIT 3000", a.get("listId"));
-            guardados.stream().filter(p -> passaRegras(p, rules) && !livres.apply(p).isEmpty())
-                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(ultimo))
-                    .limit(perRun == null ? 1 : perRun).forEach(p -> { destinoGuardado.put(p, livres.apply(p)); forced.add(p); chosen.add(p); });
+            // Grupos livres e último envio de cada produto calculados UMA vez (ver comentário acima: refeito a cada
+            // comparação da ordenação, esse passo levava de 3 a 6 minutos por automação do Mercado Livre).
+            Map<Map<String, Object>, List<Map<String, Object>>> livres = new IdentityHashMap<>();
+            Map<Map<String, Object>, Long> ultimo = new IdentityHashMap<>();
+            List<Map<String, Object>> candidatos = new ArrayList<>();
+            for (Map<String, Object> p : guardados) {
+                if (!passaRegras(p, rules)) continue;
+                List<Map<String, Object>> livre = new ArrayList<>();
+                long ult = 0;
+                for (Map<String, Object> c : channels) {
+                    Long t = h.lastSentAt(p, (String) c.get("id"));
+                    if (t == null || (t != Long.MAX_VALUE && now - t >= REPETIR_FALTA_MS)) livre.add(c);
+                    if (t != null) ult = Math.max(ult, t);
+                }
+                if (livre.isEmpty()) continue;
+                livres.put(p, livre); ultimo.put(p, ult); candidatos.add(p);
+            }
+            candidatos.stream()
+                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(ultimo::get))
+                    .limit(perRun == null ? 1 : perRun).forEach(p -> { destinoGuardado.put(p, livres.get(p)); forced.add(p); chosen.add(p); });
         }
         if (chosen.isEmpty() && erroBusca[0] != null) throw erroBusca[0];
         int repeated = (int) chosen.stream().filter(h::isRepeat).count();
