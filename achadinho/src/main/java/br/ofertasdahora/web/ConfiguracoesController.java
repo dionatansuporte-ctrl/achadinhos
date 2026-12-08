@@ -34,6 +34,14 @@ public class ConfiguracoesController {
         for (Map.Entry<String, String> e : valores.entrySet()) {
             String k = e.getKey(), v = e.getValue().strip();
             if (v.isEmpty()) continue;
+            if (k.equals("ML_COOKIES")) {
+                // Aceita texto "nome=valor; ...", JSON de extensão de cookies ou "Copiar como cURL"; grava só "nome=valor; ...".
+                String cookies = br.ofertasdahora.lojas.MlAfiliado.normalizaCookies(v);
+                if (cookies.isEmpty()) throw ErroHttp.invalido("Não reconheci os cookies do Mercado Livre. Cole o texto \"nome=valor; nome2=valor2\", o JSON exportado por uma extensão de cookies ou o \"Copiar como cURL\" de uma página do Mercado Livre com a conta logada.");
+                e.setValue(cookies);
+                continue;
+            }
+            if (k.equals("ML_AFFILIATE_TAG") && !v.matches("[\\p{L}\\p{N}._-]{1,80}")) throw ErroHttp.invalido("Etiqueta de afiliado inválida: use só a etiqueta do portal de afiliados do Mercado Livre (letras, números, ponto, traço), sem espaços nem link.");
             if (v.contains("@") && !List.of("SMTP_USER", "SMTP_FROM").contains(k)) throw ErroHttp.invalido(k + ": valor parece um e-mail. Informe a credencial da plataforma.");
             if (k.equals("SHOPEE_APP_ID") && !v.matches("\\d{6,}")) throw ErroHttp.invalido("SHOPEE_APP_ID deve conter somente números (ex.: 18305511237).");
             if (k.equals("SHOPEE_SECRET") && v.length() < 16) throw ErroHttp.invalido("SHOPEE_SECRET inválido: a chave da Open API é longa (32+ caracteres).");
@@ -98,6 +106,25 @@ public class ConfiguracoesController {
         r.put("failed", db.numero(jobs, id, "FAILED"));
         r.put("channels", db.numero("SELECT count(*) FROM \"Channel\" WHERE \"userId\" = :p0 AND enabled", id));
         r.put("accounts", db.numero("SELECT count(*) FROM \"AffiliateAccount\" WHERE \"userId\" = :p0 AND \"accessToken\" IS NOT NULL", id));
+        // Tela inicial (2026-12-08): envios por dia dos últimos 7 dias (dia de Brasília) e eventos do histórico no período.
+        java.time.ZoneId z = java.time.ZoneId.of("America/Sao_Paulo");
+        java.time.LocalDate hoje = java.time.LocalDate.now(z);
+        java.time.Instant desde = hoje.minusDays(6).atStartOfDay(z).toInstant();
+        Map<String, Long> porDia = new HashMap<>();
+        for (Map<String, Object> l : db.lista("""
+                SELECT to_char((j."sentAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS dia, count(*) AS n
+                FROM "PromotionJob" j JOIN "Automation" a ON a.id = j."automationId"
+                WHERE a."userId" = :p0 AND j.status = 'SENT' AND j."sentAt" >= :p1 GROUP BY 1
+                """, id, desde)) porDia.put(String.valueOf(l.get("dia")), ((Number) l.get("n")).longValue());
+        List<Map<String, Object>> semana = new java.util.ArrayList<>();
+        for (int i = 6; i >= 0; i--) {
+            String dia = hoje.minusDays(i).toString();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("day", dia); m.put("sent", porDia.getOrDefault(dia, 0L));
+            semana.add(m);
+        }
+        r.put("week", semana);
+        r.put("activity7d", db.numero("SELECT count(*) FROM \"AutomationLog\" l JOIN \"Automation\" a ON a.id = l.\"automationId\" WHERE a.\"userId\" = :p0 AND l.\"createdAt\" >= :p1", id, desde));
         return r;
     }
 }

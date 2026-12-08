@@ -18,7 +18,7 @@ import java.util.Set;
 @Service
 public class Configuracoes {
     public static final List<String> CHAVES = List.of(
-            "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI",
+            "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI", "ML_AFFILIATE_TAG", "ML_COOKIES",
             "SHOPEE_APP_ID", "SHOPEE_SECRET", "SHOPEE_AFFILIATE_SUFFIX", "ML_AFFILIATE_SUFFIX",
             "AMAZON_PARTNER_TAG", "AMAZON_CREDENTIAL_ID", "AMAZON_CREDENTIAL_SECRET",
             "META_ACCESS_TOKEN", "META_PHONE_NUMBER_ID", "META_WABA_ID", "META_IG_USER_ID", "META_API_VERSION",
@@ -26,7 +26,7 @@ public class Configuracoes {
             "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM");
 
     /** Identificadores públicos podem aparecer por extenso; segredos, não. */
-    private static final Set<String> PUBLICAS = Set.of("SHOPEE_AFFILIATE_SUFFIX", "ML_AFFILIATE_SUFFIX", "AMAZON_PARTNER_TAG",
+    private static final Set<String> PUBLICAS = Set.of("SHOPEE_AFFILIATE_SUFFIX", "ML_AFFILIATE_SUFFIX", "ML_AFFILIATE_TAG", "AMAZON_PARTNER_TAG",
             "AMAZON_CREDENTIAL_ID", "ML_REDIRECT_URI", "META_API_VERSION", "ML_CLIENT_ID", "SHOPEE_APP_ID",
             "META_PHONE_NUMBER_ID", "META_WABA_ID", "META_IG_USER_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_FROM", "TELEGRAM_API_ID");
 
@@ -88,6 +88,8 @@ public class Configuracoes {
     private static String mascara(String chave, String valor) {
         if (valor.isEmpty()) return "";
         if (PUBLICAS.contains(chave)) return valor;
+        // Cookies da sessão do Mercado Livre: nem o final aparece, só quantos são.
+        if (chave.equals("ML_COOKIES")) return "•••• (" + valor.split("; ").length + " cookies)";
         return valor.length() <= 4 ? "••••" : "••••" + valor.substring(valor.length() - 4);
     }
 

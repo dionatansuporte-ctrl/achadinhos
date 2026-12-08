@@ -160,6 +160,31 @@ public class BuscaController {
         return r;
     }
 
+    // ---------- Mercado Livre: sessão de afiliado (cookies + etiqueta) e link oficial ----------
+
+    /** Situação da sessão para o card do Mercado Livre (nunca devolve os cookies). */
+    @GetMapping("/api/integrations/mercadolivre/session")
+    public Map<String, Object> sessaoMl() { return ml.afiliado().situacao(); }
+
+    /** "Testar conexão": gera um link de verdade com os cookies e a etiqueta salvos. */
+    @PostMapping("/api/integrations/mercadolivre/session/test")
+    public Map<String, Object> testaSessaoMl(HttpServletRequest req) {
+        Usuario.de(req).exigeAdmin();
+        return ml.afiliado().testa();
+    }
+
+    /** Link de afiliado de qualquer endereço do Mercado Livre (oficial se a sessão estiver válida; senão com o sufixo). */
+    @PostMapping("/api/integrations/mercadolivre/link")
+    public Map<String, Object> linkMl(@RequestBody(required = false) Map<String, Object> corpo) {
+        String url = new Corpo(corpo).url("url", true);
+        if (!MlAfiliado.ehMercadoLivre(url)) throw ErroHttp.invalido("Cole um link do Mercado Livre (https://www.mercadolivre.com.br/...).");
+        String oficial = ml.afiliado().link(url);
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("link", oficial != null ? oficial : ml.linkAfiliado(url));
+        r.put("official", oficial != null);
+        return r;
+    }
+
     /** Só para conferir que os tokens gravados pelo Node abrem no Java (usado em testes). */
     static boolean abre(String cifrado) { try { Cripto.decifra(cifrado); return true; } catch (RuntimeException e) { return false; } }
 }

@@ -29,7 +29,8 @@ import java.util.regex.Pattern;
  *   /sites/MLB/domain_discovery/search (palavra-chave -> categorias), /highlights/MLB/category/X (mais vendidos),
  *   /products/{id}, /products/{id}/items, /products/search (catálogo por texto) e /trends/MLB (mais buscados).
  * A busca por palavra descobre as categorias e pega os mais vendidos delas; cada oferta = produto de catálogo +
- * anúncio mais barato. Não há comissão por API; o link de afiliado é a URL com o ML_AFFILIATE_SUFFIX do usuário.
+ * anúncio mais barato. Não há comissão por API; o link de afiliado é o oficial do gerador do portal quando a
+ * sessão de afiliado está cadastrada e válida (ver MlAfiliado); senão, a URL com o ML_AFFILIATE_SUFFIX do usuário.
  */
 @Service
 public class MercadoLivre {
@@ -53,9 +54,24 @@ public class MercadoLivre {
     private static final String PRECO_BLOQUEADO = "O Mercado Livre bloqueou a consulta de preço para este aplicativo (403), então não dá para montar ofertas com preço e desconto. A conta está conectada; o bloqueio é do lado do Mercado Livre.";
     private volatile long precoBloqueadoEm = 0;
 
-    public MercadoLivre(Configuracoes cfg, Db db) {
+    private final MlAfiliado afiliado;
+
+    public MercadoLivre(Configuracoes cfg, Db db, MlAfiliado afiliado) {
         this.cfg = cfg;
         this.db = db;
+        this.afiliado = afiliado;
+    }
+
+    /** Sessão de afiliado (cookies + etiqueta) e gerador oficial de links. */
+    public MlAfiliado afiliado() { return afiliado; }
+
+    /**
+     * Link de afiliado de uma URL do Mercado Livre: o oficial do gerador do portal quando a sessão está válida;
+     * senão a URL com o ML_AFFILIATE_SUFFIX, como sempre foi.
+     */
+    public String linkAfiliado(String url) {
+        String oficial = afiliado.link(url);
+        return oficial != null ? oficial : aplicaSufixo(url, cfg.get("ML_AFFILIATE_SUFFIX"));
     }
 
     // ---------- OAuth ----------
@@ -392,6 +408,10 @@ public class MercadoLivre {
             o.marketplace = "MERCADO_LIVRE";
             ofertas.add(o);
         }
+        // Com a sessão de afiliado válida, troca pelo link oficial do gerador (uma chamada para a lista toda;
+        // o que já foi gerado vem do cache). O que não vier fica com o link de sufixo acima.
+        Map<String, String> oficiais = afiliado.links(ofertas.stream().map(o -> o.productUrl).toList());
+        for (Oferta o : ofertas) { String l = oficiais.get(o.productUrl); if (l != null) o.affiliateUrl = l; }
         if ("PRICE_ASC".equals(sort)) ofertas.sort(Comparator.comparingDouble(o -> o.price == null ? 0 : o.price));
         else if ("PRICE_DESC".equals(sort)) ofertas.sort((a, b) -> Double.compare(b.price == null ? 0 : b.price, a.price == null ? 0 : a.price));
         else if ("TRENDING".equals(sort) && !trends.isEmpty()) {

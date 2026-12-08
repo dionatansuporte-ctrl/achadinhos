@@ -62,6 +62,15 @@ public final class Http {
         }
     }
 
+    /** POST sem seguir redirecionamento (sessão do Mercado Livre: ir para o login é o sinal de sessão vencida). */
+    public static Resposta postJsonSemRedirect(String url, Object corpo, Map<String, String> headers) {
+        try {
+            return envia("POST", url, JSON.writeValueAsString(corpo), "application/json", headers, false, 30);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public static Resposta postTexto(String url, String corpo, String tipo, Map<String, String> headers) {
         return envia("POST", url, corpo, tipo, headers, true, 30);
     }

@@ -145,6 +145,8 @@ public class ProdutosController {
         d.put("accountId", accountId); d.put("marketplace", marketplace);
         d.put("title", b.obrigatorio("title", 2, 500));
         d.put("productUrl", b.url("productUrl", true)); d.put("affiliateUrl", b.url("affiliateUrl", true));
+        // Só Mercado Livre: com a sessão de afiliado válida, o link gravado é o oficial do gerador.
+        if ("MERCADO_LIVRE".equals(marketplace)) d.put("affiliateUrl", ml.afiliado().preferido((String) d.get("productUrl"), (String) d.get("affiliateUrl")));
         d.put("imageUrl", b.url("imageUrl", false)); d.put("videoUrl", b.url("videoUrl", false));
         d.put("price", b.preco("price")); d.put("oldPrice", b.preco("oldPrice"));
         d.put("discountPercent", b.inteiro("discountPercent")); d.put("couponText", b.textoAparado("couponText"));
@@ -166,7 +168,8 @@ public class ProdutosController {
         Map<String, Object> item;
         try { item = ml.importa(mlId, token); } catch (RuntimeException e) { throw ErroHttp.invalido(e.getMessage()); }
         Map<String, Object> d = new LinkedHashMap<>(item);
-        d.put("affiliateUrl", affiliateUrl); d.put("accountId", account.get("id")); d.put("marketplace", "MERCADO_LIVRE");
+        // Sessão de afiliado válida: grava o link oficial do gerador; senão fica o link que veio do painel.
+        d.put("affiliateUrl", ml.afiliado().preferido(url, affiliateUrl)); d.put("accountId", account.get("id")); d.put("marketplace", "MERCADO_LIVRE");
         d.put("active", true); d.put("createdAt", Instant.now()); d.put("updatedAt", Instant.now());
         String id = db.insere("Product", d);
         return ResponseEntity.status(201).body(db.um("SELECT * FROM \"Product\" WHERE id = :p0", id).orElseThrow());
