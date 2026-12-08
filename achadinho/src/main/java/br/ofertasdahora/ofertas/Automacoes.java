@@ -192,8 +192,10 @@ public class Automacoes {
 
         List<Map<String, Object>> fresh = new ArrayList<>(), repeats = new ArrayList<>(), recent = new ArrayList<>();
         int[] skipped = {0}, skippedModel = {0};
+        // Regras em vigor na busca: trocam para "qualquer loja" quando a Shopee cobre o Mercado Livre (ver abaixo).
+        java.util.concurrent.atomic.AtomicReference<Map<String, Object>> regrasBusca = new java.util.concurrent.atomic.AtomicReference<>(rules);
         java.util.function.Consumer<Map<String, Object>> consider = p -> {
-            if (!passaRegras(p, rules)) return;
+            if (!passaRegras(p, regrasBusca.get())) return;
             if (h.pendingChannels(p).isEmpty()) { skipped[0]++; if (h.blockedOnlyByModel(p)) skippedModel[0]++; recent.add(p); return; }
             (h.isRepeat(p) ? repeats : fresh).add(p);
         };
@@ -222,6 +224,32 @@ public class Automacoes {
                 List<Map<String, Object>> novos = found.stream().filter(p -> seen.add((String) p.get("id"))).toList();
                 if (novos.isEmpty()) break;
                 novos.forEach(consider);
+            }
+            // Mercado Livre sem busca (token recusado, preço bloqueado...): enquanto durar, a automação que é só do
+            // Mercado Livre busca os mesmos termos na Shopee, com preço e desconto de agora (pedido do usuário em
+            // 2026-12-08). Nada muda no cadastro: quando a busca do Mercado Livre voltar, ela volta sozinha.
+            if (erroBusca[0] != null && !Busca.lojas(rule).contains("SHOPEE") && !Busca.termos(rule).isEmpty()) {
+                String lojaFora = Busca.nomeLojas(rule);
+                rule.put("marketplace", "SHOPEE");
+                rule.remove("marketplaces");
+                rule.remove("categoryId"); // a categoria é da outra loja
+                Map<String, Object> qualquerLoja = new HashMap<>(rules);
+                qualquerLoja.remove("marketplace");
+                regrasBusca.set(qualquerLoja);
+                try {
+                    for (int page = 1; page <= MAX_PAGINAS && fresh.stream().filter(Automacoes::temDesconto).count() < wanted; page++) {
+                        List<Map<String, Object>> found = busca.sincroniza(userId, rule, (String) a.get("listId"), page);
+                        if (found.isEmpty()) break;
+                        List<Map<String, Object>> novos = found.stream().filter(p -> seen.add((String) p.get("id"))).toList();
+                        if (novos.isEmpty()) break;
+                        novos.forEach(consider);
+                    }
+                    log(automationId, "SEARCH", "OK", lojaFora + " sem busca: ofertas da Shopee no lugar, com os mesmos termos.");
+                    erroBusca[0] = null;
+                } catch (RuntimeException e) {
+                    // A Shopee também falhou: fica o erro do Mercado Livre e saem as ofertas guardadas, como antes.
+                    log(automationId, "SEARCH", "ERROR", "Shopee (no lugar de " + lojaFora + "): " + e.getMessage());
+                }
             }
             // Nada novo nesta lista de termos (pedido do usuário em 2026-12-06): antes de repetir, busca uma lista
             // nova de ofertas nos próximos blocos do rodízio. Erro aqui não derruba a rodada (a 1ª busca já valeu).
