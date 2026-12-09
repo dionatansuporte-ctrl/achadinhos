@@ -52,15 +52,20 @@ public class ConfiguracoesController {
         }
         if (d.length() == 10 || d.length() == 11) d = "55" + d;
         if (d.length() < 12 || d.length() > 13) throw ErroHttp.invalido("Número inválido. Use DDD + número, por exemplo (44) 99999-8888.");
+        // A consulta "tem WhatsApp?" da biblioteca às vezes não responde (2026-12-09: estourou os 20 s com o robô
+        // conectado). Aí segue com o número como foi digitado, igual à importação de contatos: o teste mostra se chegou.
         String jid;
+        boolean conferido = true;
         try { jid = whatsApp.getObject().resolveTelefone(d, null); }
-        catch (Exception e) { throw ErroHttp.invalido("Não consegui conferir o número agora: o WhatsApp do robô está conectado? (" + e.getMessage() + ")"); }
+        catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) { throw ErroHttp.invalido("O WhatsApp do robô não está conectado agora. Conecte em Canais e tente de novo."); }
+        catch (Exception e) { jid = d + "@s.whatsapp.net"; conferido = false; }
         if (jid == null) throw ErroHttp.invalido("Esse número não tem WhatsApp. Confira o DDD e os dígitos.");
         cfg.salva(Map.of("ALERT_WHATSAPP", jid.replaceAll("@.*", "")), u.id());
         Map<String, Object> r = monitorLojas(req);
         try {
             whatsApp.getObject().enviaTexto(jid, "✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô das Ofertas_", null, null);
-            r.put("message", "Número salvo! Mandei uma mensagem de teste para ele.");
+            r.put("message", conferido ? "Número salvo! Mandei uma mensagem de teste para ele."
+                    : "Número salvo e mensagem de teste enviada. O WhatsApp não confirmou o número a tempo: se o teste não chegar em 1 minuto, me avise.");
         } catch (Exception e) {
             r.put("message", "Número salvo, mas a mensagem de teste não saiu: " + e.getMessage());
         }
