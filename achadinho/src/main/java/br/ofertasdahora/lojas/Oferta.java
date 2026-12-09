@@ -22,9 +22,13 @@ public class Oferta {
     public String affiliateUrl;
     public String marketplace;      // SHOPEE | MERCADO_LIVRE | AMAZON
     public List<Integer> categoryIds; // Shopee: categoria de nível 1, 2 e 3
+    /** Veio da vitrine do portal de afiliados do Mercado Livre (não de uma busca pelo termo): o filtro de termo não se aplica. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean vitrine;
 
     public Oferta copia() {
         Oferta o = new Oferta();
+        o.vitrine = vitrine;
         o.itemId = itemId; o.title = title; o.imageUrl = imageUrl; o.price = price; o.oldPrice = oldPrice;
         o.discountPercent = discountPercent; o.commissionRate = commissionRate; o.commissionValue = commissionValue;
         o.sales = sales; o.rating = rating; o.shopName = shopName; o.productUrl = productUrl; o.affiliateUrl = affiliateUrl;

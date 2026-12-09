@@ -402,6 +402,155 @@ public class MlAfiliado {
         for (Object v : m.values()) coleta(v, achados, nivel + 1);
     }
 
+    // ---------- Vitrine do portal de afiliados ----------
+
+    private static final String VITRINE = "https://www.mercadolivre.com.br/afiliados/hub";
+    private static final long VITRINE_VALE_MS = 20 * 60_000L;
+    private static final long VITRINE_PAUSA_MS = 6 * 60 * 60_000L;
+    private final Object vitrineTrava = new Object();
+    private List<Oferta> vitrineLista = List.of();
+    private long vitrineEm = 0, vitrinePausaAte = 0;
+
+    /**
+     * Ofertas recomendadas da página inicial do portal de afiliados (a mesma que o afiliado vê logado): título, foto,
+     * preço, preço anterior, desconto, comissão e vendidos. É a fonte de preço quando a API do Mercado Livre nega a
+     * busca (pedido do usuário em 2026-12-08). Só essa página, uma leitura a cada 20 min no máximo; se o Mercado
+     * Livre pedir verificação (captcha), não insiste: para por 6 h. Nunca lança erro: sem sessão ou sem oferta, lista vazia.
+     */
+    public List<Oferta> vitrine() {
+        String cookies, tag;
+        try { cookies = cookies(); tag = etiqueta(); } catch (RuntimeException e) { return List.of(); }
+        if (cookies.isEmpty() || tag.isEmpty()) return List.of();
+        synchronized (vitrineTrava) {
+            long agora = System.currentTimeMillis();
+            if (agora - vitrineEm < VITRINE_VALE_MS) return copias(vitrineLista);
+            if (agora < vitrinePausaAte) return List.of();
+            vitrineEm = agora;
+            try {
+                Http.Resposta r;
+                synchronized (chamada) {
+                    acerta(cookies, tag);
+                    if (estado == Estado.VENCIDA) return List.of();
+                    r = Http.getSemRedirect(VITRINE, cabecalhos(false));
+                    if (r.status() == 401 || (foiParaLogin(r) && !pedeVerificacao(r))) { marca(Estado.VENCIDA, VENCIDA_MSG); vitrineLista = List.of(); return List.of(); }
+                }
+                if (pedeVerificacao(r)) {
+                    vitrinePausaAte = agora + VITRINE_PAUSA_MS;
+                    vitrineLista = List.of();
+                    log.warn("[ml-afiliado] o Mercado Livre pediu verificação para abrir a vitrine de afiliados; não insisto, tento de novo em 6 h");
+                    return List.of();
+                }
+                if (!r.ok()) { log.warn("[ml-afiliado] vitrine de afiliados respondeu {}", r.status()); vitrineLista = List.of(); return List.of(); }
+                vitrineLista = leVitrine(r.corpo());
+                log.info("[ml-afiliado] vitrine de afiliados: {} oferta(s) com preço", vitrineLista.size());
+            } catch (RuntimeException e) {
+                log.warn("[ml-afiliado] não consegui ler a vitrine de afiliados: {}", e.getMessage());
+                vitrineLista = List.of();
+            }
+            return copias(vitrineLista);
+        }
+    }
+
+    private static List<Oferta> copias(List<Oferta> l) { return l.stream().map(Oferta::copia).toList(); }
+
+    private static boolean pedeVerificacao(Http.Resposta r) {
+        String l = r.cabecalho("location");
+        return r.status() >= 300 && r.status() < 400 && l != null && (l.contains("captcha") || l.contains("verification"));
+    }
+
+    /** Acha na página cada cartão de produto ({"unique_id": ... }) e monta a oferta. Cartão sem preço fica de fora. */
+    static List<Oferta> leVitrine(String html) {
+        List<Oferta> out = new ArrayList<>();
+        if (html == null) return out;
+        Set<String> vistos = new HashSet<>();
+        int de = 0;
+        while (true) {
+            int i = html.indexOf("{\"unique_id\":\"", de);
+            if (i < 0) break;
+            int fim = fimDoObjeto(html, i);
+            if (fim < 0) break;
+            de = fim;
+            try {
+                Oferta o = cartao(Texto.mapa(Http.JSON.readValue(html.substring(i, fim), Object.class)));
+                if (o != null && vistos.add(o.itemId)) out.add(o);
+            } catch (Exception ignorado) { /* cartão em formato inesperado: pula */ }
+        }
+        return out;
+    }
+
+    /** Posição logo depois da chave que fecha o objeto JSON aberto em "inicio" (respeita textos e escapes). */
+    private static int fimDoObjeto(String s, int inicio) {
+        int nivel = 0;
+        boolean texto = false;
+        for (int i = inicio; i < s.length() && i - inicio < 200_000; i++) {
+            char c = s.charAt(i);
+            if (texto) { if (c == '\\') i++; else if (c == '"') texto = false; continue; }
+            if (c == '"') texto = true;
+            else if (c == '{') nivel++;
+            else if (c == '}' && --nivel == 0) return i + 1;
+        }
+        return -1;
+    }
+
+    private static Oferta cartao(Map<String, Object> c) {
+        Map<String, Object> meta = Texto.mapa(c.get("metadata"));
+        String url = Texto.str(meta.get("url"));
+        if (url == null || url.isBlank()) return null;
+        url = url.strip().replaceFirst("^https?://", "");
+        String productUrl = "https://" + url;
+        if (!ehMercadoLivre(productUrl)) return null;
+        Oferta o = new Oferta();
+        o.vitrine = true;
+        o.marketplace = "MERCADO_LIVRE";
+        o.productUrl = productUrl;
+        for (String k : List.of("product_id", "user_product_id", "id")) {
+            String v = Texto.str(meta.get(k));
+            if (v != null && !v.isBlank()) { o.itemId = v.strip(); break; }
+        }
+        if (o.itemId == null) return null;
+        List<Object> fotos = Texto.lista(Texto.mapa(c.get("pictures")).get("pictures"));
+        String foto = fotos.isEmpty() ? null : Texto.str(Texto.mapa(fotos.get(0)).get("id"));
+        if (foto != null && foto.matches("[0-9A-Za-z_-]+")) o.imageUrl = "https://http2.mlstatic.com/D_NQ_NP_" + foto + "-O.jpg";
+        String rotulo = null;
+        for (Object x : Texto.lista(c.get("components"))) {
+            Map<String, Object> comp = Texto.mapa(x);
+            String id = Texto.str(comp.get("id"));
+            if ("title".equals(id)) o.title = Texto.corta(Texto.str(Texto.mapa(comp.get("title")).get("text")), 200);
+            else if ("price".equals(id)) {
+                Map<String, Object> p = Texto.mapa(comp.get("price"));
+                o.price = Texto.positivo(Texto.mapa(p.get("current_price")).get("value"));
+                Double antes = Texto.positivo(Texto.mapa(p.get("previous_price")).get("value"));
+                if (antes != null && o.price != null && antes > o.price) o.oldPrice = antes;
+                rotulo = Texto.str(Texto.mapa(p.get("discount_label")).get("text"));
+            } else if ("affiliates_commission_chip".equals(id)) {
+                Double pc = numero(Texto.str(Texto.mapa(Texto.mapa(comp.get("chip")).get("label")).get("text")), "(\\d+(?:[.,]\\d+)?)\\s*%");
+                if (pc != null) o.commissionRate = pc;
+            } else if ("review_compacted".equals(id)) {
+                String tudo;
+                try { tudo = Http.JSON.writeValueAsString(comp); } catch (Exception e) { tudo = ""; }
+                Double nota = numero(tudo, "\"text\":\"(\\d[.,]\\d)\"");
+                if (nota != null && nota <= 5) o.rating = nota;
+                Matcher v = Pattern.compile("\\+?\\s*(\\d+)\\s*(mil)?\\s*vendidos", Pattern.CASE_INSENSITIVE).matcher(tudo);
+                if (v.find()) o.sales = Double.parseDouble(v.group(1)) * (v.group(2) != null ? 1000 : 1);
+            }
+        }
+        if (o.title == null || o.title.isBlank() || o.price == null) return null;
+        if (o.oldPrice != null) o.discountPercent = (int) Math.round((1 - o.price / o.oldPrice) * 100);
+        else {
+            // "48% OFF no Pix": o preço mostrado já é o com desconto; o "de" sai da porcentagem.
+            Double pc = numero(rotulo, "(\\d{1,2})\\s*%\\s*OFF");
+            if (pc != null && pc > 0 && pc < 95) { o.discountPercent = pc.intValue(); o.oldPrice = Math.round(o.price / (1 - pc / 100) * 100) / 100.0; }
+        }
+        if (o.commissionRate != null) o.commissionValue = Math.round(o.price * o.commissionRate) / 100.0;
+        return o;
+    }
+
+    private static Double numero(String s, String re) {
+        if (s == null) return null;
+        Matcher m = Pattern.compile(re, Pattern.CASE_INSENSITIVE).matcher(s);
+        try { return m.find() ? Double.valueOf(m.group(1).replace(',', '.')) : null; } catch (NumberFormatException e) { return null; }
+    }
+
     // ---------- Cache em disco (dados\ml-links.json) ----------
 
     private static Path arquivo() { return DotEnv.raiz().resolve("dados").resolve("ml-links.json"); }

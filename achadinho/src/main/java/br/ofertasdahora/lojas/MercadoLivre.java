@@ -351,8 +351,36 @@ public class MercadoLivre {
         return out;
     }
 
-    /** Busca de ofertas (ver cabeçalho da classe). sort: SALES | RELEVANCE | PRICE_ASC | PRICE_DESC | TRENDING. */
+    /**
+     * Busca de ofertas. Quando a busca pela API falha (token recusado, preço bloqueado pelo Mercado Livre), usa a
+     * vitrine do portal de afiliados (pedido do usuário em 2026-12-08): ofertas com preço, desconto e comissão, as de
+     * maior desconto primeiro e as que combinam com o termo na frente. A vitrine é uma lista só: da 2ª página em
+     * diante devolve vazio. Sem vitrine (sem sessão de afiliado, sem oferta), o erro da API sobe como antes.
+     */
     public List<Oferta> busca(String userId, String keyword, String categoryId, String sort, int limit, int page, Integer minDiscount) {
+        try {
+            return buscaApi(userId, keyword, categoryId, sort, limit, page, minDiscount);
+        } catch (RuntimeException e) {
+            List<Oferta> v = afiliado.vitrine();
+            if (v.isEmpty()) throw e;
+            if (page > 1) return List.of();
+            boolean comDesconto = minDiscount != null && minDiscount > 0;
+            List<String> termo = palavras3(keyword == null ? "" : keyword);
+            List<Oferta> ofertas = new ArrayList<>(v.stream().filter(o -> !comDesconto || o.desconto() >= minDiscount).toList());
+            Map<String, Integer> pontos = new HashMap<>();
+            for (Oferta o : ofertas) pontos.put(o.itemId, (!termo.isEmpty() && palavras3(o.title).containsAll(termo) ? 1000 : 0) + o.desconto());
+            ofertas.sort((a, b) -> pontos.get(b.itemId) - pontos.get(a.itemId));
+            int lim = Math.min(Math.max(limit <= 0 ? 10 : limit, 1), 50);
+            if (ofertas.size() > lim) ofertas = new ArrayList<>(ofertas.subList(0, lim));
+            String sufixo = cfg.get("ML_AFFILIATE_SUFFIX");
+            Map<String, String> oficiais = afiliado.links(ofertas.stream().map(o -> o.productUrl).toList());
+            for (Oferta o : ofertas) { String l = oficiais.get(o.productUrl); o.affiliateUrl = l != null ? l : aplicaSufixo(o.productUrl, sufixo); }
+            return ofertas;
+        }
+    }
+
+    /** Busca pela API (ver cabeçalho da classe). sort: SALES | RELEVANCE | PRICE_ASC | PRICE_DESC | TRENDING. */
+    private List<Oferta> buscaApi(String userId, String keyword, String categoryId, String sort, int limit, int page, Integer minDiscount) {
         String k = keyword == null ? "" : keyword.trim();
         String cat = categoryId == null ? "" : categoryId.trim();
         if (k.isEmpty() && cat.isEmpty()) throw new IllegalStateException("Informe uma palavra-chave ou categoria para buscar no Mercado Livre.");

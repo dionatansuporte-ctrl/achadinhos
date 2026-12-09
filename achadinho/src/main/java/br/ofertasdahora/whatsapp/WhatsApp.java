@@ -527,6 +527,7 @@ public class WhatsApp {
             enviaComPrazo(() -> api.sendMessage(to, LinkedMessageContainer.of(texto)), 60);
             return;
         }
+        if (jid.endsWith("@g.us") && imageUrl != null && imageUrl.matches("(?i)^https?://.*") && enviaFotoGrupo(s, api, jid, texto, imageUrl)) return;
         if (imageUrl != null && imageUrl.matches("(?i)^https?://.*") && link != null && !jid.endsWith("@newsletter")) {
             Map<String, Object> card = new LinkedHashMap<>();
             card.put("url", link);
@@ -576,7 +577,61 @@ public class WhatsApp {
             String corpo = url != null && !texto.contains(url) ? texto.stripTrailing() + "\n" + url : texto;
             if (enviaFotoCanal(s, api, jid, corpo, img)) return;
         }
+        // Grupo: foto grande com legenda (pedido do usuário em 2026-12-08: no cartão a foto ficava pequena e o texto
+        // chamava mais atenção). O modelo do cartão não traz o nome (ele ia no cartão): entra em negrito no topo.
+        if (jid.endsWith("@g.us") && img != null && img.matches("(?i)^https?://.*")) {
+            String url = Texto.str(card.get("url")), titulo = Texto.str(card.get("title"));
+            String corpo = url != null && !texto.contains(url) ? texto.stripTrailing() + "\n" + url : texto;
+            if (titulo != null && !titulo.isBlank() && !corpo.contains(titulo.strip())) corpo = "*" + titulo.strip() + "*\n\n" + corpo;
+            if (enviaFotoGrupo(s, api, jid, corpo, img)) return;
+        }
         enviaCartaoDireto(s, api, jid, texto, card);
+    }
+
+    /**
+     * Grupo: oferta como foto com legenda (foto grande no grupo). A foto é convertida em Java (JPEG de até 1280 px)
+     * e sobe pelo envio criptografado da própria biblioteca, sem o "uploadMedia" dela, que passa pelo FFmpeg nativo
+     * (derrubou o Java em 2026-11-05). Devolve false se a foto não deu para preparar/subir (nada saiu: quem chamou
+     * manda o cartão). Erro/demora no envio em si propaga, sem plano B (a oferta pode ter saído e duplicaria).
+     */
+    private boolean enviaFotoGrupo(WaSessao s, LinkedWhatsAppClient api, String jid, String legenda, String imageUrl) throws Exception {
+        ImageMessage img;
+        try {
+            BufferedImage src = ImageIO.read(new ByteArrayInputStream(Midia.baixa(imageUrl).bytes()));
+            if (src == null) throw new IllegalStateException("formato de imagem que o Java não lê");
+            double esc = Math.min(1.0, 1280.0 / Math.max(src.getWidth(), src.getHeight()));
+            int w = Math.max(1, (int) Math.round(src.getWidth() * esc)), h = Math.max(1, (int) Math.round(src.getHeight() * esc));
+            BufferedImage dst = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+            java.awt.Graphics2D g = dst.createGraphics();
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.setColor(java.awt.Color.WHITE);
+            g.fillRect(0, 0, w, h);
+            g.drawImage(src, 0, 0, w, h, null);
+            g.dispose();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            ImageIO.write(dst, "jpg", out);
+            byte[] dados = out.toByteArray();
+            img = new ImageMessageBuilder().mimetype("image/jpeg").caption(legenda).width(w).height(h)
+                    .jpegThumbnail(Midia.miniatura(dados, 100)).build();
+            Object conn = null;
+            for (Class<?> c = api.getClass(); c != null && conn == null; c = c.getSuperclass()) {
+                try { java.lang.reflect.Field f = c.getDeclaredField("mediaConnectionService"); f.setAccessible(true); conn = f.get(api); }
+                catch (NoSuchFieldException ignorado) { }
+            }
+            if (!(conn instanceof com.github.auties00.cobalt.media.MediaConnectionService mcs)) throw new IllegalStateException("conexão de mídia indisponível");
+            if (!mcs.upload(img, new com.github.auties00.cobalt.media.MediaPayload.OfBytes(dados)) || img.mediaKey().isEmpty() || img.mediaDirectPath().isEmpty())
+                throw new IllegalStateException("a foto não subiu para o WhatsApp");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception e) {
+            s.log("Grupo sem foto grande (não consegui preparar/subir a imagem), vai o cartão: " + e.getMessage());
+            log.warn("[grupo] foto não preparada para {}: {}", jid, e.toString());
+            return false;
+        }
+        final ImageMessage pronta = img;
+        enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(pronta)), 60);
+        return true;
     }
 
     /**
