@@ -69,10 +69,10 @@ ping -n 2 127.0.0.1 >nul
 goto espera
 :pronto
 call "%~dp0db-env.bat"
-"%PGBIN%\psql.exe" -h localhost -U postgres -d postgres -Atq -c "SELECT 1 FROM pg_database WHERE datname='achadinhopro'" 2>nul | findstr /x 1 >nul
+"%PGBIN%\psql.exe" -w -h localhost -U postgres -d postgres -Atq -c "SELECT 1 FROM pg_database WHERE datname='achadinhopro'" 2>nul | findstr /x 1 >nul
 if errorlevel 1 (
   echo   criando o banco achadinhopro...
-  "%PGBIN%\psql.exe" -h localhost -U postgres -d postgres -q -c "CREATE DATABASE achadinhopro" >nul 2>&1
+  "%PGBIN%\psql.exe" -w -h localhost -U postgres -d postgres -q -c "CREATE DATABASE achadinhopro" >nul 2>&1
 )
 echo   PostgreSQL ligado (porta 5432).
 exit /b 0

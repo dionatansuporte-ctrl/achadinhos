@@ -2,6 +2,18 @@
 
 Projeto full-stack para automatizar achadinhos/ofertas de afiliados, inspirado no layout enviado: dashboard, listas, produtos, automações em 6 etapas, canais, histórico e configurações.
 
+## Instalar em outro computador (Windows 10/11)
+
+1. No computador antigo: `OfertasDaHora.bat` → **3 Fazer backup agora** (gera `backups\ofertasdahora-AAAAMMDDHHmm-manual.zip`).
+2. No novo: copie a pasta do projeto (ou `git clone` / "Download ZIP" do GitHub) e ponha o `.zip` do backup em `backups\`.
+3. Dê dois cliques no `OfertasDaHora.bat`. Faltando alguma peça, ele instala e configura tudo sozinho (`tools\configurar.ps1 -Completo`):
+   Java 25 e Maven portáteis, runtime do Visual C++ (pede permissão de administrador uma vez), PostgreSQL portátil em `..\pgsql`,
+   banco e senha desta máquina (conserta a senha se a pasta `pgsql` veio copiada de outro PC), tabelas, `.env`, compila o programa,
+   pergunta se restaura o backup, liga o início automático com o Windows, sobe o sistema e abre o painel em http://127.0.0.1:3333.
+4. Se o WhatsApp pedir QR code de novo, escaneie em **Canais**.
+
+Precisa de internet. Rodar de novo é seguro: só faz o que falta (menu, opção 10).
+
 ## O que já está no código
 
 - Login e cadastro com senha criptografada (bcrypt) e sessão JWT.

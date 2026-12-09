@@ -1,0 +1,5 @@
+# Scripts do Windows sempre com CRLF, em qualquer clone ou "Download ZIP" do GitHub:
+# .bat com LF pode pular rótulos (goto/call :rotulo) e quebrar o instalador numa máquina nova.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

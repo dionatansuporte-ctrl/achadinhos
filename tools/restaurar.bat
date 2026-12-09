@@ -26,8 +26,11 @@ if "%ZIP%"=="" (echo Nenhum backup encontrado em backups\. Arraste o arquivo .zi
 if not exist "%ZIP%" (echo Arquivo nao encontrado: %ZIP% & pause & exit /b 1)
 echo Backup escolhido: %ZIP%
 echo.
+REM O instalador (configurar.ps1 -Completo) ja perguntou, e so oferece com o banco vazio.
+if "%RESTAURAR_SEM_PERGUNTA%"=="1" goto restaurar
 set /p OK="Digite SIM para continuar: "
 if /i not "%OK%"=="SIM" (echo Cancelado. & pause & exit /b 0)
+:restaurar
 
 echo.
 echo [1/5] Parando o sistema...
@@ -67,7 +70,7 @@ call "%~dp0postgres.bat" start
 if errorlevel 1 (echo O PostgreSQL nao subiu. Veja logs\postgres.log e rode de novo. & pause & exit /b 1)
 REM Senha do banco DESTA maquina (apps\api\.db-secret). O db.sql ja traz DROP/CREATE de cada tabela.
 call "%~dp0db-env.bat"
-"%PGSQL_DIR%\bin\psql.exe" -h localhost -U postgres -d achadinhopro -v ON_ERROR_STOP=0 -q -f "%TMPD%\db.sql" >nul
+"%PGSQL_DIR%\bin\psql.exe" -w -h localhost -U postgres -d achadinhopro -v ON_ERROR_STOP=0 -q -f "%TMPD%\db.sql" >nul
 if errorlevel 1 (echo   Aviso: o psql reportou erros; confira se o sistema abre normalmente.)
 
 echo [5/5] Limpando e subindo o sistema...
