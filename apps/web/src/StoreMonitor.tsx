@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Bell, BellOff, CheckCircle2, ChevronDown, ChevronUp, MessageCircle, Moon, PauseCircle, RotateCcw, XCircle } from 'lucide-react';
+import { Activity, AlertTriangle, Bell, BellOff, CheckCircle2, ChevronDown, ChevronUp, Check, MessageCircle, Moon, PauseCircle, Pencil, Phone, Plus, RotateCcw, Send, X, XCircle } from 'lucide-react';
 import { api } from './api';
 
 /**
@@ -37,6 +37,7 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
   const [zapEdit, setZapEdit] = useState<string | null>(null);
   const [zapMsg, setZapMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [zapSalvando, setZapSalvando] = useState(false);
+  const [zapTestando, setZapTestando] = useState(false);
   const [zerado, setZerado] = useState<string | null>(null);
   const [zerando, setZerando] = useState(false);
   const [aberto, setAberto] = useState<Record<string, boolean>>({});
@@ -81,6 +82,15 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
     }).catch(e => setZapMsg({ ok: false, text: e?.response?.data?.message || e?.response?.data?.error || 'Não consegui salvar agora. Tente de novo em instantes.' }))
       .finally(() => setZapSalvando(false));
   };
+  // Botão "Testar" (pedido do usuário em 2026-12-09): manda um aviso de teste para o número salvo.
+  const testarZap = () => {
+    setZapTestando(true); setZapMsg(null);
+    api.post('/api/dashboard/stores/whatsapp/test').then(r => {
+      setZap(r.data.whatsappAlert || null);
+      setZapMsg({ ok: true, text: (r.data.correctedTo ? `Ajustei o número para o formato que o WhatsApp usa (${mostraNumero(r.data.correctedTo)}). ` : '') + (r.data.message || 'Mensagem de teste enviada.') });
+    }).catch(e => setZapMsg({ ok: false, text: e?.response?.data?.message || e?.response?.data?.error || 'Não consegui mandar o teste agora. Tente de novo em instantes.' }))
+      .finally(() => setZapTestando(false));
+  };
   const mostraNumero = (d: string) => {
     const m = d.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
     return m ? `(${m[1]}) ${m[2]}-${m[3]}` : d;
@@ -94,18 +104,36 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
         : perm !== 'denied' && <button className="sm-bell" onClick={pedirAviso}><BellOff size={18} /> Ligar avisos</button>)}
       <button className="sm-bell" onClick={zerar} disabled={zerando} title="Falhas e erros passam a contar a partir de agora"><RotateCcw size={18} /> {zerando ? 'Zerando...' : 'Zerar'}</button>
     </div>
-    <div className="sm-zap">
-      <MessageCircle size={18} />
+    <div className={`sm-zap ${zap ? 'sm-zap-on' : ''}`}>
+      <span className="sm-zap-ico"><MessageCircle size={20} /></span>
       {zapEdit === null
-        ? <>{zap ? <span>Avisos no WhatsApp para <b>{mostraNumero(zap)}</b></span> : <span>Receba um aviso no WhatsApp quando uma loja parar.</span>}
-            <button className="outline" onClick={() => { setZapEdit(zap ? mostraNumero(zap) : ''); setZapMsg(null); }}>{zap ? 'Trocar' : 'Cadastrar número'}</button>
-            {zap && <button className="outline" disabled={zapSalvando} onClick={() => confirm('Parar de receber os avisos no WhatsApp?') && salvarZap('')}>Desligar</button>}</>
+        ? <>
+            <div className="sm-zap-txt">
+              {zap ? <><b>Avisos no WhatsApp ligados</b><span>Enviando para <strong>{mostraNumero(zap)}</strong></span></>
+                : <><b>Avisos no WhatsApp</b><span>Receba uma mensagem quando uma loja parar e quando voltar.</span></>}
+            </div>
+            <div className="sm-zap-btns">
+              {zap
+                ? <>
+                    <button className="sm-zap-test" disabled={zapTestando || zapSalvando} onClick={testarZap}><Send size={15} /> {zapTestando ? 'Enviando...' : 'Testar'}</button>
+                    <button className="outline" onClick={() => { setZapEdit(mostraNumero(zap)); setZapMsg(null); }}><Pencil size={14} /> Trocar</button>
+                    <button className="outline sm-zap-off" disabled={zapSalvando} onClick={() => confirm('Parar de receber os avisos no WhatsApp?') && salvarZap('')}><X size={14} /> Desligar</button>
+                  </>
+                : <button className="sm-zap-test" onClick={() => { setZapEdit(''); setZapMsg(null); }}><Plus size={16} /> Cadastrar número</button>}
+            </div>
+          </>
         : <form onSubmit={e => { e.preventDefault(); salvarZap(zapEdit); }}>
-            <input value={zapEdit} onChange={e => setZapEdit(e.target.value)} placeholder="(44) 99999-8888" inputMode="tel" aria-label="Seu WhatsApp para os avisos" autoFocus />
-            <button disabled={zapSalvando || !zapEdit.trim()}>{zapSalvando ? 'Conferindo...' : 'Salvar e testar'}</button>
-            <button type="button" className="outline" onClick={() => setZapEdit(null)}>Cancelar</button>
+            <div className="sm-zap-txt"><b>Seu WhatsApp</b><span>DDD + número. Se o celular for antigo e não chegar, tente sem o 9.</span></div>
+            <div className="sm-zap-field">
+              <Phone size={16} />
+              <input value={zapEdit} onChange={e => setZapEdit(e.target.value)} placeholder="(44) 99999-8888" inputMode="tel" aria-label="Seu WhatsApp para os avisos" autoFocus />
+            </div>
+            <div className="sm-zap-btns">
+              <button className="sm-zap-test" disabled={zapSalvando || !zapEdit.trim()}><Check size={16} /> {zapSalvando ? 'Conferindo...' : 'Salvar e testar'}</button>
+              <button type="button" className="outline" onClick={() => setZapEdit(null)}>Cancelar</button>
+            </div>
           </form>}
-      {zapMsg && <small className={zapMsg.ok ? 'sm-zap-ok' : 'sm-zap-err'}>{zapMsg.text}</small>}
+      {zapMsg && <div className={`sm-zap-msg ${zapMsg.ok ? 'sm-zap-ok' : 'sm-zap-err'}`}>{zapMsg.ok ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />} {zapMsg.text}</div>}
     </div>
     {zerado && <div className="sm-since">Contando desde {new Date(zerado).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}, quando você zerou.</div>}
     <div className="dash-body">

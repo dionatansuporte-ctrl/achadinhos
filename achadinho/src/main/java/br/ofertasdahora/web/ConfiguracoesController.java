@@ -58,7 +58,7 @@ public class ConfiguracoesController {
         boolean conferido = true;
         try { jid = whatsApp.getObject().resolveTelefone(d, null); }
         catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) { throw ErroHttp.invalido("O WhatsApp do robô não está conectado agora. Conecte em Canais e tente de novo."); }
-        catch (Exception e) { jid = d + "@s.whatsapp.net"; conferido = false; }
+        catch (Exception e) { jid = br.ofertasdahora.whatsapp.WhatsApp.formatoProvavelBr(d) + "@s.whatsapp.net"; conferido = false; }
         if (jid == null) throw ErroHttp.invalido("Esse número não tem WhatsApp. Confira o DDD e os dígitos.");
         cfg.salva(Map.of("ALERT_WHATSAPP", jid.replaceAll("@.*", "")), u.id());
         Map<String, Object> r = monitorLojas(req);
@@ -69,6 +69,27 @@ public class ConfiguracoesController {
         } catch (Exception e) {
             r.put("message", "Número salvo, mas a mensagem de teste não saiu: " + e.getMessage());
         }
+        return r;
+    }
+
+    /** Botão "Testar" no quadro do monitor (pedido do usuário em 2026-12-09): manda um aviso de teste ao número salvo. */
+    @PostMapping("/api/dashboard/stores/whatsapp/test")
+    public Map<String, Object> testaAvisoWhatsApp(HttpServletRequest req) {
+        Usuario u = Usuario.de(req);
+        String zap = cfg.get("ALERT_WHATSAPP");
+        if (zap == null || zap.isBlank()) throw ErroHttp.invalido("Cadastre um número primeiro.");
+        String hora = java.time.LocalTime.now(java.time.ZoneId.of("America/Sao_Paulo")).withNano(0).withSecond(0).toString();
+        String num;
+        try {
+            num = monitor.enviaZap("🔔 *Teste do aviso*\n\nOi! Se esta mensagem chegou, está tudo certo: quando alguma loja parar de enviar ofertas, eu te aviso por aqui. 😉\n\nTeste das " + hora + "\n_Robô das Ofertas_", u.id());
+        } catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) {
+            throw ErroHttp.invalido("O WhatsApp do robô não está conectado agora. Conecte em Canais e tente de novo.");
+        } catch (Exception e) {
+            throw ErroHttp.invalido("A mensagem de teste não saiu: " + e.getMessage());
+        }
+        Map<String, Object> r = monitorLojas(req);
+        r.put("message", "Mensagem de teste enviada às " + hora + ". Confira no WhatsApp: se não chegar em 1 minuto, me avise.");
+        r.put("correctedTo", num.equals(zap.replaceAll("@.*", "")) ? null : num);
         return r;
     }
 

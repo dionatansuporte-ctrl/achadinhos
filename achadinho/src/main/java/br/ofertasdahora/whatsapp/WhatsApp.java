@@ -421,6 +421,18 @@ public class WhatsApp {
         return out;
     }
 
+    /**
+     * Formato mais provável de um celular brasileiro no WhatsApp, para quando a conferência não responde: DDD 11 a 28
+     * fica com o 9; DDD 31 para cima vai sem o 9 (contas antigas, a maioria). Caso real em 2026-12-09: (44) 99841-5604
+     * com o 9 era recusado ("privacy tokens 400") e o próprio robô é 554491714202. Outros números ficam como vieram.
+     */
+    public static String formatoProvavelBr(String telefone) {
+        String d = telefone.replaceAll("\\D", "");
+        Matcher m = Pattern.compile("^55(\\d{2})9(\\d{8})$").matcher(d);
+        if (m.find() && Integer.parseInt(m.group(1)) >= 31) return "55" + m.group(1) + m.group(2);
+        return d;
+    }
+
     /** Endereço real de um telefone no WhatsApp (tenta também sem o nono dígito, Brasil). null = sem WhatsApp. */
     public String resolveTelefone(String telefone, String via) throws Exception {
         String d = telefone.replaceAll("\\D", "");
@@ -430,10 +442,16 @@ public class WhatsApp {
         List<String> tentativas = new ArrayList<>(List.of(d));
         Matcher br = Pattern.compile("^55(\\d{2})9(\\d{8})$").matcher(d);
         if (br.find()) tentativas.add("55" + br.group(1) + br.group(2));
+        // Uma tentativa que não responde não impede a outra (2026-12-09: a consulta com o 9 estourou o prazo e o número
+        // ficou salvo com o 9, que o WhatsApp recusa para quem é registrado sem ele). Só dá erro se nenhuma confirmou.
+        Exception falha = null;
         for (String t : tentativas) {
             Jid j = Jid.of(t + "@s.whatsapp.net");
-            if (Boolean.TRUE.equals(comPrazo(() -> api.hasWhatsapp(j), 20))) return j.toString();
+            try { if (Boolean.TRUE.equals(comPrazo(() -> api.hasWhatsapp(j), 20))) return j.toString(); }
+            catch (WaSessao.NaoConectado e) { throw e; }
+            catch (Exception e) { falha = e; }
         }
+        if (falha != null) throw falha;
         return null;
     }
 

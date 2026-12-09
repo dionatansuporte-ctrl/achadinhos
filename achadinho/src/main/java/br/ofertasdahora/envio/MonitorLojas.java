@@ -251,6 +251,33 @@ public class MonitorLojas {
         }
     }
 
+    /**
+     * Manda uma mensagem ao número dos avisos (ALERT_WHATSAPP) e devolve o número usado. Confere antes o formato certo
+     * (com ou sem o nono dígito): o WhatsApp recusa em silêncio o formato errado (2026-12-09: salvo com o 9, conta
+     * registrada sem ele, nenhum aviso chegou). Se achar outro formato, salva o novo. Usado pelo vigia e pelo botão "Testar".
+     */
+    public String enviaZap(String texto, String userId) throws Exception {
+        String zap = cfg.get("ALERT_WHATSAPP");
+        if (zap == null || zap.isBlank()) throw new IllegalStateException("Nenhum número cadastrado para os avisos.");
+        String num = zap.replaceAll("@.*", "");
+        try {
+            String real = whatsApp.getObject().resolveTelefone(num, null);
+            if (real != null && !real.replaceAll("@.*", "").equals(num)) {
+                log.warn("[monitor] número dos avisos corrigido de {} para {}", num, real.replaceAll("@.*", ""));
+                num = real.replaceAll("@.*", "");
+                cfg.salva(Map.of("ALERT_WHATSAPP", num), userId);
+            }
+        } catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) { throw e; }
+        catch (Exception e) {
+            // Conferência não respondeu: usa o formato mais provável (DDD 31+ sem o 9) e salva.
+            String provavel = br.ofertasdahora.whatsapp.WhatsApp.formatoProvavelBr(num);
+            log.warn("[monitor] não conferiu o número dos avisos ({}); usando {}", e.getMessage(), provavel);
+            if (!provavel.equals(num)) { num = provavel; cfg.salva(Map.of("ALERT_WHATSAPP", num), userId); }
+        }
+        whatsApp.getObject().enviaTexto(num + "@s.whatsapp.net", texto, null, null);
+        return num;
+    }
+
     private void vigiaUsuario(String userId, String para, String nomeUsuario) {
         List<String> ativas = db.lista("SELECT id FROM \"Automation\" WHERE \"userId\" = :p0 ORDER BY status = 'ACTIVE' DESC, \"createdAt\"", userId).stream().map(x -> (String) x.get("id")).toList();
         if (ativas.isEmpty()) return;
@@ -274,7 +301,7 @@ public class MonitorLojas {
                 String textoZap = erro
                         ? "⚠️ *" + nome + " parou de enviar ofertas*\n\n" + oi + " " + msg + "\n\nDá uma olhadinha no Monitor de Envios da tela inicial: lá está o log com o motivo. Quando voltar ao normal, eu te aviso por aqui. 😉"
                         : "✅ *" + nome + " voltou a enviar*\n\n" + oi + " " + msg + " Qualquer coisa, estou de olho. 😉";
-                try { whatsApp.getObject().enviaTexto(zap.contains("@") ? zap : zap + "@s.whatsapp.net", textoZap, null, null); }
+                try { enviaZap(textoZap, userId); }
                 catch (Exception e) { log.error("[monitor] WhatsApp {}: {}", zap, e.getMessage()); }
             }
             if (para == null || !email.configurado()) continue;
