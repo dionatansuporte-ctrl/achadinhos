@@ -36,6 +36,17 @@ public final class Agenda {
         return s <= e ? nowMin >= s && nowMin <= e : nowMin >= s || nowMin <= e;
     }
 
+    /**
+     * Há quantos minutos a janela abriu (aceita virar a meia-noite), ou null se agora está fora dela.
+     * Sem início definido a janela está sempre aberta: devolve um dia inteiro.
+     */
+    public static Integer minutosDesdeAbertura(int nowMin, String start, String end) {
+        if (!naJanela(nowMin, start, end)) return null;
+        Integer s = paraMin(start);
+        if (s == null) return 24 * 60;
+        return nowMin >= s ? nowMin - s : nowMin + 24 * 60 - s;
+    }
+
     /** "a cada 2h das 08:00 às 22:00", ou null se não está agendada. */
     public static String descreve(Map<String, Object> schedule) {
         Double ev = Texto.positivo(schedule == null ? null : schedule.get("everyMinutes"));

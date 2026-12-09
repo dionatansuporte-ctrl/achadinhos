@@ -773,3 +773,48 @@ html[data-theme=dark] .main{
   .brand .brand-robo img{width:100%;height:auto;object-fit:contain;border-radius:0}
   .brand img.brand-nome{display:none}
 }
+
+/* Monitor de envios por loja (2026-12-09) */
+.store-monitor{margin-bottom:24px}
+.sm-bell{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:#fff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);border-radius:20px;padding:6px 12px;font-family:inherit}
+button.sm-bell{cursor:pointer}
+button.sm-bell:hover{background:rgba(255,255,255,.22)}
+.sm-alert{display:flex;gap:12px;align-items:flex-start;background:#fdeceb;border:1px solid #f3b9b6;color:#a11d1d;border-radius:14px;padding:12px 16px;margin-bottom:14px}
+.sm-alert svg{flex:none;margin-top:2px}
+.sm-alert b{display:block;font-size:16px}
+.sm-alert small{color:var(--muted);font-size:14px}
+.sm-list{display:flex;flex-direction:column;gap:12px}
+.sm-store{border:1px solid var(--border);border-left:5px solid #168a36;border-radius:14px;padding:12px 16px;background:var(--surface)}
+.sm-row{display:flex;gap:14px;align-items:flex-start}
+.sm-icon{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;flex:none;color:#fff;background:#168a36}
+.sm-info{flex:1;min-width:0}
+.sm-name{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sm-name b{font-size:17px}
+.sm-pill{font-size:12px;font-weight:800;border-radius:20px;padding:3px 10px;background:#e9fbe8;color:#0f6b2b}
+.sm-title{font-weight:700;margin:2px 0}
+.sm-info small{color:var(--muted);font-size:13.5px}
+.sm-detail{font-size:13.5px;margin-top:4px;color:var(--text)}
+.sm-toggle{flex:none;display:flex;align-items:center;gap:6px;font-size:13.5px;padding:7px 12px}
+.sm-warn{border-left-color:#e0a100}.sm-warn .sm-icon{background:#e0a100}.sm-warn .sm-pill{background:#fff4d6;color:#8a5a00}
+.sm-error{border-left-color:#c92a2a;background:#fff8f7}.sm-error .sm-icon{background:#c92a2a}.sm-error .sm-pill{background:#fdeceb;color:#a11d1d}
+.sm-sleep,.sm-idle{border-left-color:#8a8f98}.sm-sleep .sm-icon,.sm-idle .sm-icon{background:#8a8f98}.sm-sleep .sm-pill,.sm-idle .sm-pill{background:var(--surface-2);color:var(--muted)}
+.sm-log{margin-top:12px;background:#16171b;color:#e8e8ea;border-radius:10px;padding:10px 12px;font:12.5px/1.5 ui-monospace,Consolas,monospace;max-height:280px;overflow:auto}
+.sm-log-line{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+.sm-log-line:last-child{border-bottom:0}
+.sm-log-time{color:#9aa0aa;white-space:nowrap}
+.sm-log-kind{color:#ff8f8f;font-weight:700}
+.sm-log-msg{word-break:break-word}
+.sm-log-msg em{color:#9aa0aa;font-style:normal}
+.health-warn{background:#fff4d6;border-color:#f0d58a}
+.health-warn .health-icon,.health-warn .health-pill{background:#c98a00}
+.health-warn b{color:#8a5a00}
+html[data-theme=dark] .sm-alert{background:rgba(255,107,107,.1);border-color:rgba(255,107,107,.35);color:#ff8f8f}
+html[data-theme=dark] .sm-error{background:rgba(255,107,107,.06)}
+html[data-theme=dark] .sm-pill{background:rgba(61,220,132,.14);color:#5fe59b}
+html[data-theme=dark] .sm-warn .sm-pill{background:rgba(224,161,0,.16);color:#ffc94d}
+html[data-theme=dark] .sm-error .sm-pill{background:rgba(255,107,107,.16);color:#ff8f8f}
+html[data-theme=dark] .health-warn{background:rgba(224,161,0,.1);border-color:rgba(224,161,0,.35)}
+html[data-theme=dark] .health-warn b{color:#ffc94d}
+@media(max-width:600px){.sm-row{flex-wrap:wrap}.sm-log-line{grid-template-columns:1fr}}
+.sm-since{font-size:13px;color:var(--muted);padding:8px 20px 0}
+button.sm-bell:disabled{opacity:.6;cursor:default}

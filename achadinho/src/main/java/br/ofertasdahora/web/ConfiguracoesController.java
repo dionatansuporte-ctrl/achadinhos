@@ -15,10 +15,29 @@ import java.util.Map;
 public class ConfiguracoesController {
     private final Configuracoes cfg;
     private final Db db;
+    private final br.ofertasdahora.envio.MonitorLojas monitor;
 
-    public ConfiguracoesController(Configuracoes cfg, Db db) {
+    public ConfiguracoesController(Configuracoes cfg, Db db, br.ofertasdahora.envio.MonitorLojas monitor) {
         this.cfg = cfg;
         this.db = db;
+        this.monitor = monitor;
+    }
+
+    /** Monitor de envios por loja da tela inicial (2026-12-09): situação, motivo e registro dos erros. */
+    @GetMapping("/api/dashboard/stores")
+    public Map<String, Object> monitorLojas(HttpServletRequest req) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("stores", monitor.situacao(Usuario.de(req).id()));
+        r.put("resetAt", monitor.zeradoEm(Usuario.de(req).id()));
+        r.put("emailAlerts", cfg.tem("SMTP_HOST", "SMTP_USER", "SMTP_PASS"));
+        return r;
+    }
+
+    /** "Zerar" no monitor: falhas e erros passam a contar de agora (nada é apagado do Histórico). */
+    @PostMapping("/api/dashboard/stores/reset")
+    public Map<String, Object> zeraMonitor(HttpServletRequest req) {
+        monitor.zera(Usuario.de(req).id());
+        return monitorLojas(req);
     }
 
     @GetMapping("/api/integrations/settings")

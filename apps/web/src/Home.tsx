@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { UsersRound, TrendingUp, Send, CheckCircle2, BarChart3, Zap, Play, Plus, UserPlus, Settings, ShoppingCart, Percent, ChevronRight, Wifi, WifiOff } from 'lucide-react';
+import { UsersRound, TrendingUp, Send, CheckCircle2, BarChart3, Zap, Play, Plus, UserPlus, Settings, ShoppingCart, Percent, ChevronRight, Wifi, WifiOff, AlertTriangle } from 'lucide-react';
 import { api } from './api';
 import GroupGrowth from './GroupGrowth';
+import StoreMonitor, { Store } from './StoreMonitor';
 
 /**
  * Tela inicial (2026-12-08, modelo enviado pelo usuário): boas-vindas, quatro números, envios dos últimos
@@ -54,6 +55,7 @@ export default function Home({ after }: { after?: React.ReactNode }) {
   const [d, setD] = useState<any>();
   const [off, setOff] = useState(false);
   const [joined, setJoined] = useState<number | null>(null);
+  const [parados, setParados] = useState<Store[]>([]);
   const nav = useNavigate();
   useEffect(() => {
     api.get('/api/dashboard').then(r => { setD(r.data); setOff(false); }).catch(() => setOff(true));
@@ -80,6 +82,8 @@ export default function Home({ after }: { after?: React.ReactNode }) {
       <button className="tile tile-purple" onClick={() => nav('/sends')} title="Envios que deram certo, do total de enviados e com falha"><CheckCircle2 size={40} /><strong>{d ? success : '—'}</strong><small>Sucesso</small></button>
     </div>
 
+    <StoreMonitor onChange={l => setParados(l.filter(s => s.status === 'error'))} />
+
     <div className="home-grid">
       <div className="dash-card">
         <button className="dash-head" onClick={() => nav('/sends')}><BarChart3 size={22} /><b>Envios dos Últimos 7 Dias</b><ChevronRight size={20} /></button>
@@ -98,6 +102,8 @@ export default function Home({ after }: { after?: React.ReactNode }) {
 
     {off
       ? <div className="health health-off"><span className="health-icon"><WifiOff size={30} /></span><div><b>Sem resposta do sistema</b><small>Não consegui falar com o Robô das Ofertas. Confira se ele está ligado (ícone perto do relógio).</small></div><span className="health-pill"><WifiOff size={18} /> Offline</span></div>
+      : parados.length > 0
+      ? <div className="health health-warn"><span className="health-icon"><AlertTriangle size={30} /></span><div><b>Sistema no ar, mas com loja parada</b><small>{parados.map(s => s.name).join(' e ')} sem enviar ofertas. Veja o motivo no Monitor de Envios, lá em cima.</small></div><span className="health-pill"><Wifi size={18} /> Online</span></div>
       : <div className="health"><span className="health-icon"><CheckCircle2 size={34} /></span><div><b>Sistema funcionando!</b><small>Online e pronto para usar.{d?.pending > 0 ? ` ${num(d.pending)} ${d.pending === 1 ? 'envio' : 'envios'} na fila.` : ''}</small></div><span className="health-pill"><Wifi size={18} /> Online</span></div>}
 
     {d && doneCount < steps.length && <div className="setup"><div className="setup-head"><div><h2>Comece por aqui</h2><p>Complete a configuração para ativar o fluxo automático.</p></div><span>{doneCount} de {steps.length}</span></div><div className="progress"><div style={{ width: `${Math.round(doneCount / steps.length * 100)}%` }} /></div>{steps.map((s, i) => <div className="setup-item" key={s.label}><div className={`step ${s.done ? 'done' : i === nextIdx ? 'current' : ''}`}>{s.done ? <CheckCircle2 size={18} /> : i + 1}</div><span>{s.label}</span>{i === nextIdx && s.to && <button className="outline" onClick={() => nav(s.to!)}>Configurar <ChevronRight size={17} /></button>}</div>)}</div>}
