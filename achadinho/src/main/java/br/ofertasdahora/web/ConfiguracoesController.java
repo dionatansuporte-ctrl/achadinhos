@@ -36,7 +36,10 @@ public class ConfiguracoesController {
             if (v.isEmpty()) continue;
             if (k.equals("ML_COOKIES")) {
                 // Aceita texto "nome=valor; ...", JSON de extensão de cookies ou "Copiar como cURL"; grava só "nome=valor; ...".
+                if (br.ofertasdahora.lojas.MlAfiliado.ehLink(v)) throw ErroHttp.invalido("No campo \"Cookies da sessão de afiliado\" foi colado um link, não cookies. Esse link vai no campo \"ID de afiliado nos links\". Nada foi salvo: corrija e salve de novo.");
                 String cookies = br.ofertasdahora.lojas.MlAfiliado.normalizaCookies(v);
+                int qtd = br.ofertasdahora.lojas.MlAfiliado.contaCookies(cookies);
+                if (qtd > 0 && qtd < br.ofertasdahora.lojas.MlAfiliado.MIN_COOKIES) throw ErroHttp.invalido("Só achei " + qtd + " cookie(s) no que foi colado; a conta logada do Mercado Livre tem dezenas. Copie de novo pela página do gerador de links (F12 → Rede → F5 → botão direito numa chamada de mercadolivre.com.br → Copiar → Copiar como cURL). Nada foi salvo.");
                 if (cookies.isEmpty()) throw ErroHttp.invalido("Não reconheci os cookies do Mercado Livre. Cole o texto \"nome=valor; nome2=valor2\", o JSON exportado por uma extensão de cookies ou o \"Copiar como cURL\" de uma página do Mercado Livre com a conta logada.");
                 e.setValue(cookies);
                 continue;

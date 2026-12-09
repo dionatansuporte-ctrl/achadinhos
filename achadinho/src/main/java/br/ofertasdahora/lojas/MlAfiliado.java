@@ -36,7 +36,8 @@ public class MlAfiliado {
     private static final Logger log = LoggerFactory.getLogger(MlAfiliado.class);
     private static final String GERADOR_PADRAO = "https://www.mercadolivre.com.br/affiliate-program/api/v2/affiliates/createLink";
     private static final String PAGINA = "https://www.mercadolivre.com.br/afiliados/linkbuilder";
-    private static final String URL_TESTE = "https://www.mercadolivre.com.br/ofertas";
+    // Produto de catálogo: o gerador só aceita produto (ITEM, PRODUCT ou USER_PRODUCT), não página de lista.
+    private static final String URL_TESTE = "https://www.mercadolivre.com.br/p/MLB50997439";
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final long PAUSA_ERRO_MS = 10 * 60_000L;
     private static final int MAX_CACHE = 5000;
@@ -55,6 +56,8 @@ public class MlAfiliado {
     private volatile String mensagem = "";
     private volatile Instant conferidoEm;
     private volatile String ultimoLink;
+    // Motivo que o gerador deu para não criar o link (ex.: "The type must be ITEM..."), para o teste mostrar.
+    private volatile String ultimaRecusa;
     // Sessão em uso: muda quando o usuário salva outros cookies ou outra etiqueta.
     private volatile String digital = "";
     private String cookiesSessao = "";
@@ -74,20 +77,31 @@ public class MlAfiliado {
      */
     public static String normalizaCookies(String raw) {
         String s = raw == null ? "" : raw.strip();
-        if (s.isEmpty()) return "";
+        if (s.isEmpty() || ehLink(s)) return "";
+        // "Copiar como cURL (cmd)" do Chrome no Windows: aspas viram ^" e todo caractere especial vem com ^ na frente.
+        if (s.contains("^\"")) s = s.replaceAll("\\^(.)", "$1");
         LinkedHashMap<String, String> c = new LinkedHashMap<>();
+        // "Copiar como PowerShell": $session.Cookies.Add((New-Object System.Net.Cookie("nome", "valor", "/", ".mercadolivre.com.br")))
+        Matcher ps = Pattern.compile("System\\.Net\\.Cookie\\(\\s*\"([^\"]+)\"\\s*,\\s*\"([^\"]*)\"").matcher(s);
+        while (ps.find()) c.put(ps.group(1).strip(), ps.group(2).strip());
+        // Formato Netscape (cookies.txt, "Export → Netscape" do Cookie-Editor): domínio TAB flag TAB caminho TAB seguro TAB validade TAB nome TAB valor.
+        if (c.isEmpty() && s.contains("\t")) {
+            for (String linha : s.split("\\r?\\n")) {
+                String l = linha.strip();
+                if (l.startsWith("#HttpOnly_")) l = l.substring(10);
+                else if (l.isEmpty() || l.startsWith("#")) continue;
+                String[] f = l.split("\t");
+                if (f.length >= 7) c.put(f[5].strip(), f[6].strip());
+            }
+        }
         if (s.startsWith("[") || s.startsWith("{")) {
             try {
                 Object j = Http.JSON.readValue(s, Object.class);
-                Object lista = j instanceof Map<?, ?> m && m.get("cookies") != null ? m.get("cookies") : j;
-                if (lista instanceof List<?> l) {
-                    for (Object o : l) {
-                        Map<String, Object> m = Texto.mapa(o);
-                        if (m.get("name") != null && m.get("value") != null) c.put(String.valueOf(m.get("name")).strip(), String.valueOf(m.get("value")).strip());
-                    }
-                } else if (lista instanceof Map<?, ?> m) {
-                    m.forEach((k, v) -> { if (v instanceof String t) c.put(String.valueOf(k).strip(), t.strip()); });
-                }
+                // Qualquer exportador: procura objetos {name, value} em qualquer nível (lista solta, {"cookies": [...]}, por domínio...).
+                coletaJson(j, c, 0);
+                // Só um mapa simples {"nome": "valor", ...} sem nada aninhado vale como lista de cookies.
+                if (c.isEmpty() && j instanceof Map<?, ?> m && m.values().stream().allMatch(v -> v instanceof String))
+                    m.forEach((k, v) -> c.put(String.valueOf(k).strip(), ((String) v).strip()));
             } catch (Exception ignorado) { /* não era JSON: tenta como texto */ }
         }
         if (c.isEmpty()) {
@@ -96,6 +110,8 @@ public class MlAfiliado {
             Matcher b = Pattern.compile("(?is)(?:-b|--cookie)\\s+(['\"])(.*?)\\1").matcher(s);
             if (h.find()) texto = h.group(2);
             else if (b.find()) texto = b.group(2);
+            // Comando inteiro sem a parte dos cookies: não sai cookie nenhum (antes virava um "cookie" de lixo).
+            else if (s.regionMatches(true, 0, "curl", 0, 4) || s.contains("Invoke-WebRequest")) texto = "";
             texto = texto.replaceFirst("(?i)^cookie:\\s*", "");
             for (String p : texto.split(";")) {
                 int i = p.indexOf('=');
@@ -111,6 +127,28 @@ public class MlAfiliado {
         }
         return out.toString();
     }
+
+    private static void coletaJson(Object o, Map<String, String> c, int nivel) {
+        if (nivel > 6) return;
+        if (o instanceof List<?> l) { for (Object x : l) coletaJson(x, c, nivel + 1); return; }
+        if (!(o instanceof Map<?, ?> mapa)) return;
+        Object n = mapa.get("name"), v = mapa.get("value");
+        if (n instanceof String nome && v != null && !(v instanceof Map) && !(v instanceof List)) {
+            Object dom = mapa.get("domain");
+            // Cookie de outro site exportado junto: não vai para o Mercado Livre.
+            if (dom == null || String.valueOf(dom).toLowerCase(Locale.ROOT).matches(".*mercadoli[vb]re\\.com.*|.*meli\\.la.*")) c.put(nome.strip(), String.valueOf(v).strip());
+            return;
+        }
+        for (Object x : mapa.values()) coletaJson(x, c, nivel + 1);
+    }
+
+    /** Um link colado no lugar dos cookies (ex.: o link /social/ ou do gerador): vai no "ID de afiliado". */
+    public static boolean ehLink(String raw) {
+        return raw != null && raw.strip().matches("(?is)^https?://\\S+$");
+    }
+
+    /** Conta logada no ML manda dezenas de cookies; poucos quer dizer que veio só um pedaço ou de outro site. */
+    public static final int MIN_COOKIES = 5;
 
     public static int contaCookies(String normalizado) {
         return normalizado == null || normalizado.isBlank() ? 0 : normalizado.split("; ").length;
@@ -215,7 +253,9 @@ public class MlAfiliado {
                     ultimoLink = novos.values().iterator().next();
                     marca(Estado.VALIDA, "Sessão válida: os links saem do gerador oficial, com a etiqueta " + tag + ".");
                 } else if (forca) {
-                    marca(Estado.ERRO, "O Mercado Livre respondeu, mas não devolveu o link. Confira se a etiqueta \"" + tag + "\" existe no portal de afiliados.");
+                    // Resposta 200 do gerador só vem com a conta logada: a sessão vale, só este produto não gerou link.
+                    marca(Estado.VALIDA, "Sessão válida (conta logada), mas o produto de teste não gerou link" + (ultimaRecusa == null ? "" : ": " + ultimaRecusa)
+                            + ". Se for erro de etiqueta, confira se \"" + tag + "\" é a etiqueta do portal de afiliados.");
                 }
             } catch (Falha f) {
                 marca(f.estado, f.getMessage());
@@ -297,7 +337,16 @@ public class MlAfiliado {
         if (!r.ok()) throw new Falha(Estado.ERRO, "O gerador de links do Mercado Livre respondeu " + r.status() + ". Os envios seguem com o link antigo.");
         Object json = r.json();
         if (json == null) throw new Falha(Estado.ERRO, "O gerador de links do Mercado Livre respondeu algo que não entendi. Os envios seguem com o link antigo.");
-        return extrai(json, urls);
+        Map<String, String> achados = extrai(json, urls);
+        ultimaRecusa = achados.size() < urls.size() ? recusa(json) : null;
+        return achados;
+    }
+
+    /** Primeira mensagem de erro que o gerador devolveu para algum produto. */
+    private static String recusa(Object json) {
+        if (json instanceof Map<?, ?> m && m.get("urls") instanceof List<?> l)
+            for (Object o : l) if (o instanceof Map<?, ?> item && item.get("error_code") != null && item.get("message") != null) return String.valueOf(item.get("message"));
+        return null;
     }
 
     /** Abre a página do gerador com a sessão: confirma o login, atualiza cookies e pega o código anti-CSRF. */
