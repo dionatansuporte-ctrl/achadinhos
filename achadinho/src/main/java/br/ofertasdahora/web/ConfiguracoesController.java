@@ -69,7 +69,10 @@ public class ConfiguracoesController {
         List<Map<String, Object>> contas = db.lista("SELECT marketplace FROM \"AffiliateAccount\" WHERE \"userId\" = :p0 AND \"accessToken\" IS NOT NULL", userId);
         java.util.function.Predicate<String> ligada = m -> contas.stream().anyMatch(c -> m.equals(c.get("marketplace")));
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("mercadolivre", item(cfg.tem("ML_CLIENT_ID", "ML_CLIENT_SECRET"), ligada.test("MERCADO_LIVRE"), "ML_CLIENT_ID", "ML_CLIENT_SECRET", "ML_REDIRECT_URI"));
+        // Mercado Livre só pela sessão de afiliado (cookies + etiqueta), pedido do usuário em 2026-12-09: o App ID/Secret
+        // (OAuth) saiu da tela; os valores antigos ficam guardados, sem uso enquanto a sessão estiver cadastrada.
+        boolean mlSessao = cfg.tem("ML_COOKIES") && (cfg.tem("ML_AFFILIATE_TAG") || cfg.tem("ML_AFFILIATE_SUFFIX"));
+        r.put("mercadolivre", item(mlSessao, mlSessao, "ML_COOKIES", "ML_AFFILIATE_TAG", "ML_AFFILIATE_SUFFIX"));
         // Shopee Affiliate não tem OAuth: com App ID + Secret salvos, já está pronta.
         boolean shopee = cfg.tem("SHOPEE_APP_ID", "SHOPEE_SECRET");
         r.put("shopee", item(shopee, ligada.test("SHOPEE") || shopee, "SHOPEE_APP_ID", "SHOPEE_SECRET"));

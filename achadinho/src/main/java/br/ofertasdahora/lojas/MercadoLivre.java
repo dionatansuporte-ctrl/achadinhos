@@ -65,6 +65,11 @@ public class MercadoLivre {
     /** Sessão de afiliado (cookies + etiqueta) e gerador oficial de links. */
     public MlAfiliado afiliado() { return afiliado; }
 
+    /** Sessão de afiliado (cookies + etiqueta) cadastrada: o Mercado Livre funciona só por ela, sem App ID/Secret. */
+    public boolean soSessao() {
+        try { return afiliado.cadastrada(); } catch (RuntimeException e) { return false; }
+    }
+
     /**
      * Link de afiliado de uma URL do Mercado Livre: o oficial do gerador do portal quando a sessão está válida;
      * senão a URL com o ML_AFFILIATE_SUFFIX, como sempre foi.
@@ -117,6 +122,10 @@ public class MercadoLivre {
         Http.Resposta r = Http.postForm(TOKEN, c, Map.of("accept", "application/json"));
         Map<String, Object> d = r.mapa();
         if (!r.ok()) {
+            // App ID/Secret recusados (Secret trocado ou app desativado no portal do ML): reconectar não resolve.
+            if ("invalid_client".equals(d.get("error")))
+                throw new IllegalStateException("o Mercado Livre recusou o App ID e o Secret salvos (Secret renovado ou aplicativo desativado em developers.mercadolivre.com.br). "
+                        + "Copie o Secret atual do aplicativo, cole em Configurações > Mercado Livre, salve e clique em Conectar");
             Object m = d.get("message") != null ? d.get("message") : d.get("error");
             throw new IllegalStateException(m == null ? erroPadrao : String.valueOf(m));
         }
@@ -170,7 +179,10 @@ public class MercadoLivre {
             if (refresh == null) throw new IllegalStateException("Token do Mercado Livre vencido e sem renovação: reconecte a conta em Configurações.");
             Map<String, Object> r;
             try { r = renovaToken(refresh); }
-            catch (RuntimeException e) { throw new IllegalStateException("Não consegui renovar o token do Mercado Livre (" + e.getMessage() + "). Reconecte a conta em Configurações."); }
+            catch (RuntimeException e) {
+                String m = String.valueOf(e.getMessage());
+                throw new IllegalStateException("Não consegui renovar o token do Mercado Livre: " + m + (m.contains("Configurações") ? "." : ". Reconecte a conta em Configurações."));
+            }
             salvaTokens(userId, r);
             return String.valueOf(r.get("access_token"));
         }
@@ -252,6 +264,7 @@ public class MercadoLivre {
 
     /** Termos mais buscados agora (site inteiro ou de uma categoria). */
     public List<String> tendencias(String userId, String categoryId, int limit) {
+        if (soSessao()) throw new IllegalStateException("Os termos mais buscados do Mercado Livre precisavam da conta de desenvolvedor (App ID/Secret), que foi desativada: o Mercado Livre agora funciona só pela sessão de afiliado. Digite os termos da automação.");
         String token = token(userId);
         Http.Resposta r = get("/trends/MLB" + (categoryId != null ? "/" + enc(categoryId) : ""), token);
         if (r.status() == 404) throw new IllegalStateException("Categoria \"" + categoryId + "\" não existe no Mercado Livre.");
@@ -358,6 +371,20 @@ public class MercadoLivre {
      * diante devolve vazio. Sem vitrine (sem sessão de afiliado, sem oferta), o erro da API sobe como antes.
      */
     public List<Oferta> busca(String userId, String keyword, String categoryId, String sort, int limit, int page, Integer minDiscount) {
+        // Com a sessão de afiliado cadastrada, o Mercado Livre funciona só por ela (pedido do usuário em 2026-12-09):
+        // a busca é a do portal de afiliados, por termo/categoria, e o App ID/Secret (OAuth) não é mais usado.
+        if (soSessao()) {
+            if (page > 1) return List.of(); // o portal devolve uma página só por termo
+            boolean comDesconto = minDiscount != null && minDiscount > 0;
+            List<Oferta> ofertas = new ArrayList<>(afiliado.procura(keyword, categoryId).stream()
+                    .filter(o -> !comDesconto || o.desconto() >= minDiscount).toList());
+            int lim = Math.min(Math.max(limit <= 0 ? 10 : limit, 1), 50);
+            if (ofertas.size() > lim) ofertas = new ArrayList<>(ofertas.subList(0, lim));
+            String sufixo = cfg.get("ML_AFFILIATE_SUFFIX");
+            Map<String, String> oficiais = afiliado.links(ofertas.stream().map(o -> o.productUrl).toList());
+            for (Oferta o : ofertas) { String l = oficiais.get(o.productUrl); o.affiliateUrl = l != null ? l : aplicaSufixo(o.productUrl, sufixo); }
+            return ofertas;
+        }
         try {
             return buscaApi(userId, keyword, categoryId, sort, limit, page, minDiscount);
         } catch (RuntimeException e) {

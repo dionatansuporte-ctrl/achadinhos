@@ -96,6 +96,8 @@ public class Fila {
     @Scheduled(fixedDelay = 300_000, initialDelay = 15_000)
     public void renovaTokensMl() {
         try {
+            if (ml.soSessao()) return; // Mercado Livre só pela sessão de afiliado: o token do app não é mais usado
+
             for (Map<String, Object> a : db.lista("SELECT * FROM \"AffiliateAccount\" WHERE marketplace = 'MERCADO_LIVRE' AND \"refreshToken\" IS NOT NULL")) {
                 Instant exp = (Instant) a.get("expiresAt");
                 if (exp != null && exp.isAfter(Instant.now().plusSeconds(300))) continue;

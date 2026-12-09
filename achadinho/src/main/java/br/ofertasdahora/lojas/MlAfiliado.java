@@ -453,6 +453,71 @@ public class MlAfiliado {
 
     private static List<Oferta> copias(List<Oferta> l) { return l.stream().map(Oferta::copia).toList(); }
 
+    // ---------- Busca do portal de afiliados ----------
+
+    private static final String BUSCA = "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true";
+    private static final long BUSCA_VALE_MS = 20 * 60_000L;
+    private static final long BUSCA_INTERVALO_MS = 1500;
+    private static final int MAX_BUSCAS = 400;
+    private record Guardada(long em, List<Oferta> ofertas) {}
+    private final Object buscaTrava = new Object();
+    private final LinkedHashMap<String, Guardada> buscas = new LinkedHashMap<>();
+    private long buscaPausaAte = 0, ultimaBusca = 0;
+    private String buscaPausaMsg = "";
+
+    /**
+     * Busca de ofertas pela mesma busca que o afiliado usa logado no portal (pedido do usuário em 2026-12-09: Mercado
+     * Livre só pela sessão de cookies, sem App ID/Secret): por termo e/ou categoria (MLB...), com preço, desconto e
+     * comissão. O portal devolve uma página só (~18 ofertas) por termo. Para não parecer robô: uma chamada por vez,
+     * 1,5 s entre elas, o mesmo termo só é consultado de novo depois de 20 min; se o Mercado Livre limitar (403/429)
+     * para por 10 min, e se pedir verificação (captcha) para por 6 h. Falha vira IllegalStateException com o motivo.
+     */
+    public List<Oferta> procura(String termo, String categoria) {
+        String cookies = cookies(), tag = etiqueta();
+        if (cookies.isEmpty() || tag.isEmpty()) throw new IllegalStateException("Sessão de afiliado do Mercado Livre não cadastrada: cole os cookies e a etiqueta em Configurações.");
+        String t = termo == null ? "" : termo.strip();
+        if (t.length() > 100) t = t.substring(0, 100);
+        String cat = categoria != null && categoria.strip().matches("(?i)MLB\\d+") ? categoria.strip().toUpperCase(Locale.ROOT) : "";
+        if (t.isEmpty() && cat.isEmpty()) throw new IllegalStateException("Informe uma palavra-chave ou categoria para buscar no Mercado Livre.");
+        String chave = t.toLowerCase(Locale.ROOT) + "|" + cat;
+        synchronized (buscaTrava) {
+            long agora = System.currentTimeMillis();
+            Guardada g = buscas.get(chave);
+            if (g != null && agora - g.em < BUSCA_VALE_MS) return copias(g.ofertas);
+            if (agora < buscaPausaAte) throw new IllegalStateException(buscaPausaMsg);
+            long espera = ultimaBusca + BUSCA_INTERVALO_MS - agora;
+            if (espera > 0) { try { Thread.sleep(espera); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Busca do Mercado Livre interrompida."); } }
+            Map<String, Object> corpo = new LinkedHashMap<>();
+            corpo.put("search", t);
+            corpo.put("filters", cat.isEmpty() ? List.of() : List.of(Map.of("id", "category", "value", cat)));
+            corpo.put("offset", 0);
+            Http.Resposta r;
+            synchronized (chamada) {
+                acerta(cookies, tag);
+                if (estado == Estado.VENCIDA) throw new IllegalStateException(VENCIDA_MSG);
+                r = Http.postJsonSemRedirect(BUSCA, corpo, cabecalhos(true));
+                ultimaBusca = System.currentTimeMillis();
+                if (r.status() == 401 || (foiParaLogin(r) && !pedeVerificacao(r))) { marca(Estado.VENCIDA, VENCIDA_MSG); throw new IllegalStateException(VENCIDA_MSG); }
+            }
+            if (pedeVerificacao(r)) throw pausaBusca(VITRINE_PAUSA_MS, "O Mercado Livre pediu verificação (captcha) na busca do portal de afiliados: abra o portal no navegador e confirme; tento de novo em 6 h.");
+            if (r.status() == 403 || r.status() == 429) throw pausaBusca(PAUSA_ERRO_MS, "O Mercado Livre limitou a busca do portal de afiliados (" + r.status() + "): tento de novo em 10 minutos.");
+            if (!r.ok()) throw new IllegalStateException("A busca do portal de afiliados do Mercado Livre respondeu " + r.status() + ".");
+            List<Oferta> l = leVitrine(r.corpo());
+            for (Oferta o : l) o.vitrine = false; // veio de busca pelo termo: filtro normal
+            buscas.put(chave, new Guardada(System.currentTimeMillis(), l));
+            Iterator<String> it = buscas.keySet().iterator();
+            while (buscas.size() > MAX_BUSCAS && it.hasNext()) { it.next(); it.remove(); }
+            return copias(l);
+        }
+    }
+
+    private IllegalStateException pausaBusca(long ms, String msg) {
+        buscaPausaAte = System.currentTimeMillis() + ms;
+        buscaPausaMsg = msg;
+        log.warn("[ml-afiliado] {}", msg);
+        return new IllegalStateException(msg);
+    }
+
     private static boolean pedeVerificacao(Http.Resposta r) {
         String l = r.cabecalho("location");
         return r.status() >= 300 && r.status() < 400 && l != null && (l.contains("captcha") || l.contains("verification"));
