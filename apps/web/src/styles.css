@@ -663,3 +663,113 @@ button.top-btn{background:none;border:0;cursor:pointer;font-family:inherit}
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 27.71 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23fbfcff'/%3E%3Cstop offset='1' stop-color='%23e2e9f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='url(%23g)' stroke='%23d3dcee' stroke-width='.4'%3E%3Cpath d='M0 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M13.86 10.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M0 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3C/g%3E%3C/svg%3E")}
 html[data-theme=dark] .main{
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 27.71 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23142142'/%3E%3Cstop offset='1' stop-color='%230c1631'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='url(%23g)' stroke='%231d2b52' stroke-width='.4'%3E%3Cpath d='M0 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M13.86 10.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M0 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3C/g%3E%3C/svg%3E")}
+
+/* ===== Cores neutras com dourado (pedido do usuário em 2026-12-08: "neutro, do azul para dourado ou amarelo") =====
+   Troca só as cores: o azul de destaque vira dourado e os fundos azulados (menu, topo, área das telas) viram neutros
+   (cinza/grafite). Os blocos coloridos da tela inicial continuam, porque cada cor ali é um assunto. */
+:root{
+  --bg:#f3f3f1;
+  --surface-2:#f6f6f4;
+  --surface-3:#e9e8e4;
+  --border:#dedcd6;
+  --border-strong:#c7c4bb;
+  --text:#1b1b1d;
+  --muted:#57565a;
+  --dim:#7d7c80;
+  --accent:#a87400;
+  --accent-2:#8a5f00;
+  --accent-soft:rgba(217,154,11,.16);
+  --accent-border:rgba(217,154,11,.6);
+  --shadow:0 8px 28px rgba(30,28,20,.08);
+  --navy:#1b1c20;
+  --navy-2:#0d0e10;
+  --gold:linear-gradient(135deg,#f7cb4d,#d99a0b);
+  --on-gold:#231a00;
+}
+html[data-theme=dark]{
+  --bg:#0e0f12;
+  --surface:#17181c;
+  --surface-2:#1f2126;
+  --surface-3:#2a2c33;
+  --border:#2c2e36;
+  --border-strong:#41444e;
+  --text:#f0efe9;
+  --muted:#b3b1a8;
+  --dim:#85837b;
+  --accent:#f2c230;
+  --accent-2:#ffd966;
+  --accent-soft:rgba(242,194,48,.16);
+  --accent-border:rgba(242,194,48,.55);
+}
+/* Preenchimentos de destaque: dourado com letra escura (letra branca em dourado não dá leitura). */
+::selection{background:#f2c230;color:var(--on-gold)}
+.primary,.step.current,.step-tab.active,.choice-grid button.chosen,.logo{background:var(--gold);color:var(--on-gold)}
+.step-tab.active,.choice-grid button.chosen{border-color:#d99a0b}
+.primary{box-shadow:0 6px 18px rgba(217,154,11,.3)}
+.primary:hover,html[data-theme=dark] .primary:hover{background:linear-gradient(135deg,#ffd766,#e6a817)}
+.progress div,.wizard-progress div{background:linear-gradient(90deg,#f7cb4d,#d99a0b)}
+.sidebar{background:radial-gradient(420px 300px at 30% 0,#34322c 0,transparent 70%),linear-gradient(180deg,var(--navy),var(--navy-2));color:#d9d7cf;box-shadow:4px 0 24px rgba(0,0,0,.25)}
+.nav.active{background:var(--gold);color:var(--on-gold);box-shadow:0 6px 18px rgba(217,154,11,.4),inset 4px 0 0 #fff3c4}
+.nav.logout{color:#d9d7cf}
+.side-foot small{color:#aeaca3}
+.topbar,.dash-head{background:linear-gradient(90deg,var(--navy),#26272c)}
+.topbar{box-shadow:0 6px 20px rgba(0,0,0,.2)}
+.top-user span{background:var(--gold);color:var(--on-gold)}
+.hero{background:linear-gradient(110deg,#fff 0,#fbf6e6 45%,#f3dc9a 100%)}
+.hero-art{color:#d99a0b;filter:drop-shadow(0 10px 16px rgba(217,154,11,.3))}
+html[data-theme=dark] .hero{background:linear-gradient(110deg,#17181c 0,#22201a 45%,#4a3a10 100%)}
+html[data-theme=dark] .hero-art{color:#f2c230}
+.week-line{stroke:#d99a0b}
+.week-dot{fill:#d99a0b}
+#week-fill stop{stop-color:#d99a0b}
+html[data-theme=dark] .week-line{stroke:#f2c230}
+html[data-theme=dark] .week-dot{fill:#f2c230}
+html[data-theme=dark] #week-fill stop{stop-color:#f2c230}
+html[data-theme=dark] .week-tip{background:#f0efe9;color:#1b1b1d}
+html[data-theme=dark] .week-tip small{color:#57565a}
+.week-tip small{color:#c9c7be}
+html[data-theme=dark] .step.done{color:#0d0e10}
+.auth-page{background:radial-gradient(900px 520px at 20% -10%,#4a3a10 0,transparent 60%),linear-gradient(180deg,var(--navy),var(--navy-2))}
+.main{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 27.71 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23fdfdfc'/%3E%3Cstop offset='1' stop-color='%23e9e8e4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='url(%23g)' stroke='%23dad8d1' stroke-width='.4'%3E%3Cpath d='M0 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M13.86 10.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M0 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3C/g%3E%3C/svg%3E")
+}
+html[data-theme=dark] .main{
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 27.71 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%231a1b20'/%3E%3Cstop offset='1' stop-color='%23101115'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='url(%23g)' stroke='%2326282f' stroke-width='.4'%3E%3Cpath d='M0 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 -13.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M13.86 10.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M0 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3Cpath d='M27.71 34.5l11.69 6.75v13.5l-11.69 6.75l-11.69 -6.75v-13.5z'/%3E%3C/g%3E%3C/svg%3E")
+}
+/* O bloco e o botão que eram azuis na tela inicial também viram dourados (letra escura para dar leitura). */
+.tile-blue{background:linear-gradient(160deg,#f9d45c,#d99a0b);color:var(--on-gold)}
+.q-blue{background:linear-gradient(90deg,#d99a0b,#f9d45c);color:var(--on-gold)}
+
+/* ===== Robô do menu saltando para fora (pedido do usuário em 2026-12-08: "só o desenho do robô, não o quadro",
+   "tipo saltando para fora") =====
+   O robô foi recortado do quadro azul (robo.png) e o nome ficou separado (robo-nome.png). Atrás dele há um disco
+   de luz, como um portal; o robô é maior que o disco e pula para a frente (cresce e sobe), com a sombra
+   acompanhando. O nome fica parado. A tela de entrada continua com o logo inteiro (logo.png). */
+.brand{display:flex;flex-direction:column;align-items:center;padding:34px 0 6px;line-height:0}
+.brand img{mix-blend-mode:normal;-webkit-mask-image:none;mask-image:none;border-radius:0}
+.brand-robo{position:relative;display:block;width:176px}
+.brand-robo::before{content:"";position:absolute;left:50%;top:56%;width:132px;height:132px;transform:translate(-50%,-50%);border-radius:50%;
+  background:radial-gradient(circle,#3f86ff 0,#1b4fd0 38%,#0d2a80 66%,#081a52 100%);
+  box-shadow:0 0 0 3px rgba(120,170,255,.55),0 0 26px 6px rgba(43,99,230,.65),inset 0 -14px 22px rgba(0,0,0,.45),inset 0 10px 16px rgba(140,190,255,.35);
+  animation:robo-portal 2.8s ease-in-out infinite}
+.brand-robo::after{content:"";position:absolute;left:50%;bottom:-4px;width:104px;height:12px;transform:translateX(-50%);border-radius:50%;
+  background:radial-gradient(ellipse,rgba(0,0,0,.7) 0,transparent 70%);animation:robo-sombra 2.8s ease-in-out infinite}
+.brand-robo img{position:relative;z-index:1;display:block;width:100%;height:auto;transform-origin:50% 85%;transform:scale(1.06);
+  filter:saturate(1.35) contrast(1.1) brightness(1.06) drop-shadow(0 12px 10px rgba(0,0,0,.55));animation:robo-salta 2.8s cubic-bezier(.34,1.4,.64,1) infinite;will-change:transform}
+.brand:hover .brand-robo img{animation-duration:1.4s}
+.brand img.brand-nome{width:190px;height:auto;margin-top:8px;filter:saturate(1.3) contrast(1.08) drop-shadow(0 4px 6px rgba(0,0,0,.6))}
+@keyframes robo-salta{
+  0%,100%{transform:translateY(4px) scale(.96)}
+  45%,60%{transform:translateY(-9px) scale(1.16)}
+}
+@keyframes robo-portal{0%,100%{transform:translate(-50%,-50%) scale(1);filter:brightness(.9)}50%{transform:translate(-50%,-50%) scale(.93);filter:brightness(1.25)}}
+@keyframes robo-sombra{0%,100%{opacity:.9;transform:translateX(-50%) scale(1.05)}50%{opacity:.45;transform:translateX(-50%) scale(.75)}}
+@media(prefers-reduced-motion:reduce){.brand-robo img,.brand-robo::before,.brand-robo::after{animation:none}}
+@media(max-width:900px){
+  .brand{padding:12px 0 8px}
+  .brand-robo{width:56px}
+  .brand-robo::before{width:44px;height:44px;box-shadow:0 0 0 2px rgba(120,170,255,.55),0 0 10px 2px rgba(43,99,230,.6)}
+  .brand-robo::after{display:none}
+  .brand .brand-robo img{width:100%;height:auto;object-fit:contain;border-radius:0}
+  .brand img.brand-nome{display:none}
+}
