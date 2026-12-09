@@ -4,6 +4,7 @@ import br.ofertasdahora.cupons.Cupons;
 import br.ofertasdahora.db.Db;
 import br.ofertasdahora.lojas.Busca;
 import br.ofertasdahora.lojas.FiltroTermo;
+import br.ofertasdahora.lojas.Lojas;
 import br.ofertasdahora.lojas.TituloChave;
 import br.ofertasdahora.util.Texto;
 import org.springframework.stereotype.Service;
@@ -26,6 +27,8 @@ public class Automacoes {
     private static final int LISTAS_EXTRAS = 3, PAGINAS_LISTA_EXTRA = 2;
     /** Repetição para cobrir a falta: o produto precisa ter saído no grupo há pelo menos 6 h. */
     private static final long REPETIR_FALTA_MS = 6 * 3_600_000L;
+    /** Automação com mais de uma loja: a loja sem sair por ela há este tempo ganha uma vaga na rodada. */
+    private static final long LOJA_ATRASADA_MS = 60 * 60_000L;
     public static final int REPETIR_APOS_DIAS = 3;
     private static final long MODELO_MS = 2 * 3_600_000L;
     private static final long TIPO_MS = 2 * 3_600_000L;
@@ -287,13 +290,56 @@ public class Automacoes {
         // Melhores ofertas da hora (pedido do usuário em 2026-11-06): com desconto/promoção primeiro, novos e depois
         // repetidos; sem desconto só sai quando não há nenhum com desconto, para o grupo não ficar sem envio.
         List<Map<String, Object>> chosen = new ArrayList<>();
+        Set<Map<String, Object>> forced = Collections.newSetFromMap(new IdentityHashMap<>());
+        // Alternar as lojas (pedido do usuário em 2026-12-09): na automação com mais de uma loja, os novos do Mercado
+        // Livre sempre ganhavam e a Shopee (só com repetidos) ficava horas sem sair. A loja que está há mais de 1 h
+        // sem sair por esta automação ganha uma vaga: novo com desconto, depois repetido liberado, depois o que saiu
+        // há mais de 6 h (a mesma regra de "repetir para cobrir a falta").
+        String lojaAlternada = null;
+        if (agendador && wanted != Integer.MAX_VALUE && Busca.temBusca(rules)) {
+            List<String> lojasBusca = Busca.lojas(Texto.mapa(rules.get("shopeeSearch")));
+            if (lojasBusca.size() > 1) {
+                Map<String, Long> ultLoja = new HashMap<>();
+                for (Map<String, Object> x : db.lista("""
+                        SELECT p.marketplace AS loja, max(coalesce(j."sentAt", j."createdAt")) AS ult FROM "PromotionJob" j JOIN "Product" p ON p.id = j."productId"
+                        WHERE j."automationId" = :p0 AND j.status IN ('SENT','PENDING','PROCESSING') AND j."createdAt" >= :p1 GROUP BY p.marketplace
+                        """, automationId, Instant.ofEpochMilli(now - 7 * DIA)))
+                    if (x.get("ult") instanceof Instant t) ultLoja.put(String.valueOf(x.get("loja")), t.toEpochMilli());
+                long maisRecente = ultLoja.values().stream().mapToLong(Long::longValue).max().orElse(0);
+                List<String> atrasadas = lojasBusca.stream()
+                        .filter(l -> now - ultLoja.getOrDefault(l, 0L) >= LOJA_ATRASADA_MS && ultLoja.getOrDefault(l, 0L) < maisRecente)
+                        .sorted(Comparator.comparingLong(l -> ultLoja.getOrDefault(l, 0L))).toList();
+                for (String loja : atrasadas) {
+                    java.util.function.Predicate<Map<String, Object>> daLoja = p -> loja.equals(Texto.str(p.get("marketplace")));
+                    List<Map<String, Object>> pega = pickVaried.apply(fresh.stream().filter(daLoja).filter(Automacoes::temDesconto).toList(), 1);
+                    if (pega.isEmpty()) pega = pickVaried.apply(repeats.stream().filter(daLoja).filter(Automacoes::temDesconto).toList(), 1);
+                    if (pega.isEmpty()) {
+                        Map<Map<String, Object>, Long> ultAny = new IdentityHashMap<>();
+                        for (Map<String, Object> p : recent) {
+                            if (!daLoja.test(p) || !temDesconto(p)) continue;
+                            List<Map<String, Object>> sc = h.sentChannels(p);
+                            if (sc.isEmpty()) continue;
+                            long t = sc.stream().mapToLong(c -> h.lastSentAt(p, (String) c.get("id"))).max().orElse(0);
+                            if (now - t >= REPETIR_FALTA_MS) ultAny.put(p, t);
+                        }
+                        Optional<Map<String, Object>> velho = ultAny.keySet().stream().min(Comparator.comparingLong(ultAny::get));
+                        if (velho.isPresent()) { forced.add(velho.get()); pega = List.of(velho.get()); }
+                    }
+                    if (pega.isEmpty()) continue;
+                    chosen.add(pega.get(0));
+                    fresh.remove(pega.get(0)); repeats.remove(pega.get(0));
+                    lojaAlternada = loja;
+                    break;
+                }
+            }
+        }
         for (List<Map<String, Object>> fonte : List.of(
                 fresh.stream().filter(Automacoes::temDesconto).toList(), repeats.stream().filter(Automacoes::temDesconto).toList(),
                 fresh.stream().filter(p -> !temDesconto(p)).toList(), repeats.stream().filter(p -> !temDesconto(p)).toList())) {
             if (chosen.size() >= wanted) break;
             chosen.addAll(pickVaried.apply(fonte, wanted - chosen.size()));
         }
-        Set<Map<String, Object>> forced = Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean alternouForcado = !forced.isEmpty();
         // Sem nada novo nem nas listas extras: repete o enviado há mais tempo (com os dados da busca de agora) para o
         // grupo não ficar sem oferta. Vale também com "Nunca repetir" (pedido do usuário em 2026-12-06), mas nada
         // enviado há menos de 6 h volta, para o grupo não ver a mesma oferta seguida.
@@ -372,14 +418,15 @@ public class Automacoes {
         String repeatNote = repeatAfterDays > 0 ? "há menos de " + repeatAfterDays + " dia(s)" : "antes (repetição desligada)";
         String varietyNote = heldForVariety[0] > 0 ? " " + heldForVariety[0] + " produto(s) do mesmo tipo de algo enviado há menos de 2 h ficaram para depois." : "";
         String fillerNote = fillers[0] > 0 ? " " + fillers[0] + " produto(s) do mesmo tipo de algo recente saíram mesmo assim, por faltar variedade." : "";
-        String message = jobs > 0 && !forced.isEmpty()
+        String altNote = lojaAlternada == null ? "" : " 1 oferta " + Lojas.da(lojaAlternada) + " entrou para alternar as lojas" + (alternouForcado ? " (repetida, saiu há mais de 6 h)" : "") + ".";
+        String message = jobs > 0 && !forced.isEmpty() && !alternouForcado
                 ? (destinoGuardado.isEmpty()
                     ? "Nada novo na busca: para não ficar sem envio, " + forced.size() + " produto(s) enviado(s) há mais tempo saíram de novo, com dados atualizados → " + jobs + " envio(s)."
                     : (erroBusca[0] != null ? "A busca falhou (" + erroBusca[0].getMessage() + ")" : "A busca não trouxe ofertas") + ": para não ficar sem envio, " + forced.size()
                       + " oferta(s) já enviada(s) antes saíram de novo, com o preço da última consulta → " + jobs + " envio(s).")
                 : jobs > 0
                 ? chosen.size() + " produto(s) → " + jobs + " envio(s) em " + channels.size() + " grupo(s)." + (repeated > 0 ? " " + repeated + " repetido(s) após " + repeatAfterDays + " dia(s), com dados atualizados." : "")
-                  + (skipped[0] > 0 ? " " + skipped[0] + " produto(s) enviados " + repeatNote + " foram pulados" + modelNote.get() + "." : "") + varietyNote + fillerNote
+                  + (skipped[0] > 0 ? " " + skipped[0] + " produto(s) enviados " + repeatNote + " foram pulados" + modelNote.get() + "." : "") + varietyNote + fillerNote + altNote
                 : skipped[0] > 0 ? "Nada novo: todos os " + skipped[0] + " produto(s) encontrados já foram enviados " + repeatNote + " para esses grupos" + modelNote.get() + "."
                 : "Nenhum produto atende às regras desta automação.";
         log(automationId, agendador ? "RUN" : "GENERATE_JOBS", "OK", message);

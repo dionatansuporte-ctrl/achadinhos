@@ -32,8 +32,13 @@ public class MonitorLojas {
 
     private final Db db;
     private final Email email;
+    private final br.ofertasdahora.config.Configuracoes cfg;
+    /** Provedor (não o WhatsApp direto) para não criar dependência circular entre os serviços na partida. */
+    private final org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp;
 
-    public MonitorLojas(Db db, Email email) { this.db = db; this.email = email; }
+    public MonitorLojas(Db db, Email email, br.ofertasdahora.config.Configuracoes cfg, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp) {
+        this.db = db; this.email = email; this.cfg = cfg; this.whatsApp = whatsApp;
+    }
 
     /** Uma automação ativa com agenda, e as lojas que ela usa. */
     private record Auto(String id, Set<String> lojas, long every, Long minDesdeAbertura, Instant updatedAt) {}
@@ -140,19 +145,40 @@ public class MonitorLojas {
         if (fila > 0 && filaDesde != null && Duration.between(filaDesde, agora).toMinutes() > FILA_PARADA_MIN)
             detalhes.add(fila + (fila == 1 ? " envio parado" : " envios parados") + " na fila há " + tempo(Duration.between(filaDesde, agora).toMinutes()) + ".");
         if ("ok".equals(status) && !detalhes.isEmpty()) { status = "warn"; titulo = "Enviando, mas com problemas."; }
+        // Parada sem erro nenhum (pedido do usuário em 2026-12-09: "mostre o log para identificar o problema"):
+        // diz o que a busca da loja trouxe nas últimas 2 h, que é onde a causa costuma estar.
+        if ("error".equals(status) && !daLoja.isEmpty()) detalhes.add(0, motivoBusca(userId, loja, agora));
 
         r.put("status", status);
         r.put("title", titulo);
         r.put("details", detalhes);
-        r.put("errors", "ok".equals(status) || "idle".equals(status) ? List.of() : erros(userId, loja, daLoja, desde));
+        r.put("errors", "ok".equals(status) || "idle".equals(status) ? List.of() : erros(userId, loja, daLoja, desde, agora));
         return r;
+    }
+
+    /** O que a busca da loja trouxe nas últimas 2 h (produtos que ela atualizou) e quantos ainda não tinham saído. */
+    private String motivoBusca(String userId, String loja, Instant agora) {
+        Instant h2 = agora.minus(Duration.ofHours(2)), d5 = agora.minus(Duration.ofDays(5));
+        Map<String, Object> x = db.um("""
+                SELECT count(*) AS total,
+                       count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM "PromotionJob" j WHERE j."productId" = p.id AND j.status = 'SENT')) AS nunca,
+                       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "PromotionJob" j WHERE j."productId" = p.id AND j.status = 'SENT' AND j."sentAt" >= :p3)) AS recentes
+                FROM "Product" p JOIN "AffiliateAccount" c ON c.id = p."accountId"
+                WHERE c."userId" = :p0 AND p.marketplace = :p1 AND p."updatedAt" >= :p2
+                """, userId, loja, h2, d5).orElse(Map.of());
+        long total = n(x.get("total")), nunca = n(x.get("nunca")), recentes = n(x.get("recentes"));
+        String da = Lojas.da(loja);
+        if (total == 0) return "Motivo provável: a busca " + da + " não trouxe nenhum produto nas últimas 2 h (veja no log abaixo se ela rodou).";
+        String base = "Nas últimas 2 h a busca " + da + " trouxe " + total + (total == 1 ? " produto" : " produtos");
+        if (nunca == 0) return base + ", mas todos já tinham sido enviados antes (" + recentes + " nos últimos 5 dias). Sem produto novo, as automações escolhem as outras lojas. Para destravar: troque/adicione termos de busca ou ligue a repetição.";
+        return base + ", " + nunca + (nunca == 1 ? " nunca enviado" : " nunca enviados") + ", mas nenhum foi escolhido: ficaram fora do filtro (preço, desconto, vendidos) ou perderam para ofertas melhores de outras lojas.";
     }
 
     /**
      * Registro dos erros da loja nas últimas 24 h (pedido do usuário: "se tiver erro me mostre o log"): falhas de
      * envio (com o grupo) e erros de busca/rodada das automações dela, do mais novo ao mais velho.
      */
-    private List<Map<String, Object>> erros(String userId, String loja, List<Auto> daLoja, Instant d1) {
+    private List<Map<String, Object>> erros(String userId, String loja, List<Auto> daLoja, Instant d1, Instant agora) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> x : db.lista("""
                 SELECT j."createdAt" AS quando, j."errorMessage" AS msg, c.name AS canal, a.name AS automacao
@@ -160,21 +186,31 @@ public class MonitorLojas {
                 WHERE a."userId" = :p0 AND p.marketplace = :p1 AND j."errorMessage" IS NOT NULL AND j."createdAt" >= :p2
                 ORDER BY j."createdAt" DESC LIMIT 15
                 """, userId, loja, d1))
-            out.add(linha(x.get("quando"), "Envio", x.get("automacao"), x.get("canal"), x.get("msg")));
-        if (!daLoja.isEmpty())
+            out.add(linha(x.get("quando"), "Falha no envio", "error", x.get("automacao"), x.get("canal"), x.get("msg")));
+        if (!daLoja.isEmpty()) {
+            List<String> ids = daLoja.stream().map(Auto::id).toList();
             for (Map<String, Object> x : db.lista("""
                     SELECT l."createdAt" AS quando, l.action, l.message AS msg, a.name AS automacao FROM "AutomationLog" l JOIN "Automation" a ON a.id = l."automationId"
                     WHERE l."automationId" IN (:p0) AND l.status = 'ERROR' AND l."createdAt" >= :p1
                     AND l.action IN ('SEARCH', 'RUN', 'GENERATE_JOBS') AND l.message LIKE :p2 ORDER BY l."createdAt" DESC LIMIT 15
-                    """, daLoja.stream().map(Auto::id).toList(), d1, "%" + Lojas.nome(loja) + "%"))
-                out.add(linha(x.get("quando"), "SEARCH".equals(x.get("action")) ? "Busca" : "Rodada", x.get("automacao"), null, x.get("msg")));
+                    """, ids, d1, "%" + Lojas.nome(loja) + "%"))
+                out.add(linha(x.get("quando"), "SEARCH".equals(x.get("action")) ? "Erro na busca" : "Erro na rodada", "error", x.get("automacao"), null, x.get("msg")));
+            // Atividade das últimas 3 h (buscas e rodadas que deram certo): mostra o que a automação achou e por que
+            // pulou produtos, para entender uma parada que não gerou erro nenhum.
+            for (Map<String, Object> x : db.lista("""
+                    SELECT l."createdAt" AS quando, l.action, l.message AS msg, a.name AS automacao FROM "AutomationLog" l JOIN "Automation" a ON a.id = l."automationId"
+                    WHERE l."automationId" IN (:p0) AND l.status <> 'ERROR' AND l."createdAt" >= :p1
+                    AND l.action IN ('SEARCH', 'RUN') ORDER BY l."createdAt" DESC LIMIT 30
+                    """, ids, maior(agora.minus(Duration.ofHours(3)), d1)))
+                out.add(linha(x.get("quando"), "SEARCH".equals(x.get("action")) ? "Busca" : "Rodada", "info", x.get("automacao"), null, x.get("msg")));
+        }
         out.sort(Comparator.comparing((Map<String, Object> m) -> (Instant) m.get("at")).reversed());
-        return out.size() > 15 ? new ArrayList<>(out.subList(0, 15)) : out;
+        return out.size() > 40 ? new ArrayList<>(out.subList(0, 40)) : out;
     }
 
-    private static Map<String, Object> linha(Object quando, String tipo, Object automacao, Object canal, Object msg) {
+    private static Map<String, Object> linha(Object quando, String tipo, String nivel, Object automacao, Object canal, Object msg) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("at", quando); m.put("kind", tipo); m.put("automation", automacao); m.put("channel", canal); m.put("message", Texto.corta(String.valueOf(msg), 500));
+        m.put("at", quando); m.put("kind", tipo); m.put("level", nivel); m.put("automation", automacao); m.put("channel", canal); m.put("message", Texto.corta(String.valueOf(msg), 500));
         return m;
     }
 
@@ -230,8 +266,18 @@ public class MonitorLojas {
             String msg = erro ? s.get("title") + (det.isEmpty() ? "" : " " + String.join(" ", det)) : "Ofertas " + Lojas.da(loja) + " voltaram a sair normalmente.";
             db.insere("AutomationLog", Map.of("automationId", ativas.get(0), "channel", loja, "action", "MONITOR", "status", erro ? "ERROR" : "OK", "message", msg, "createdAt", Instant.now()));
             log.warn("[monitor] {}: {}", nome, msg);
-            if (para == null || !email.configurado()) continue;
             String oi = nomeUsuario == null || nomeUsuario.isBlank() ? "Olá!" : "Olá, " + nomeUsuario.trim().split("\\s+")[0] + "!";
+            // WhatsApp (pedido do usuário em 2026-12-09: "enviar mensagem no zap quando tiver com erro"): vai para o
+            // número salvo no quadro do monitor, pelo número do robô que estiver conectado.
+            String zap = cfg.get("ALERT_WHATSAPP");
+            if (zap != null && !zap.isBlank()) {
+                String textoZap = erro
+                        ? "⚠️ *" + nome + " parou de enviar ofertas*\n\n" + oi + " " + msg + "\n\nDá uma olhadinha no Monitor de Envios da tela inicial: lá está o log com o motivo. Quando voltar ao normal, eu te aviso por aqui. 😉"
+                        : "✅ *" + nome + " voltou a enviar*\n\n" + oi + " " + msg + " Qualquer coisa, estou de olho. 😉";
+                try { whatsApp.getObject().enviaTexto(zap.contains("@") ? zap : zap + "@s.whatsapp.net", textoZap, null, null); }
+                catch (Exception e) { log.error("[monitor] WhatsApp {}: {}", zap, e.getMessage()); }
+            }
+            if (para == null || !email.configurado()) continue;
             String texto = erro
                     ? oi + "\n\nPassando para avisar que as ofertas " + Lojas.da(loja) + " pararam de sair.\n\n" + msg + "\n\nDá uma olhadinha na tela inicial do Robô das Ofertas. Assim que voltar ao normal, eu te aviso por aqui. 😉"
                     : oi + "\n\nBoa notícia: " + msg + "\n\nQualquer coisa, estou de olho. 😉";

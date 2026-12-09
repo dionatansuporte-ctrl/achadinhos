@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Bell, BellOff, CheckCircle2, ChevronDown, ChevronUp, Moon, PauseCircle, RotateCcw, XCircle } from 'lucide-react';
+import { Activity, AlertTriangle, Bell, BellOff, CheckCircle2, ChevronDown, ChevronUp, MessageCircle, Moon, PauseCircle, RotateCcw, XCircle } from 'lucide-react';
 import { api } from './api';
 
 /**
@@ -11,7 +11,7 @@ import { api } from './api';
 export type Store = {
   marketplace: string; name: string; status: 'ok' | 'warn' | 'error' | 'sleep' | 'idle'; title: string;
   details: string[]; lastSentAt: string | null; sent24h: number; failed24h: number; pending: number; automations: number;
-  errors: { at: string; kind: string; automation?: string; channel?: string | null; message: string }[];
+  errors: { at: string; kind: string; level?: 'error' | 'info'; automation?: string; channel?: string | null; message: string }[];
 };
 
 const desde = (iso: string | null) => {
@@ -19,7 +19,8 @@ const desde = (iso: string | null) => {
   const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
   if (min < 1) return 'agora';
   if (min < 60) return `há ${min} min`;
-  const h = Math.floor(min / 60);
+  const h = Math.floor(min / 60), m = min % 60;
+  if (h < 6 && m > 0) return `há ${h} h ${m} min`;
   return h < 48 ? `há ${h} h` : `há ${Math.floor(h / 24)} dias`;
 };
 const hora = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -31,6 +32,11 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
   const [stores, setStores] = useState<Store[] | null>(null);
   const [falhou, setFalhou] = useState(false);
   const [email, setEmail] = useState(false);
+  // Avisos no WhatsApp (2026-12-09): número salvo no servidor; o vigia manda mensagem quando a loja para e volta.
+  const [zap, setZap] = useState<string | null>(null);
+  const [zapEdit, setZapEdit] = useState<string | null>(null);
+  const [zapMsg, setZapMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [zapSalvando, setZapSalvando] = useState(false);
   const [zerado, setZerado] = useState<string | null>(null);
   const [zerando, setZerando] = useState(false);
   const [aberto, setAberto] = useState<Record<string, boolean>>({});
@@ -49,7 +55,7 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
           new Notification(`${s.name} sem enviar ofertas`, { body: s.title + (s.details[0] ? '\n' + s.details[0] : ''), tag: 'loja-' + s.marketplace });
         antes.current[s.marketplace] = s.status;
       }
-      setStores(lista); setEmail(!!r.data.emailAlerts); setZerado(r.data.resetAt || null); setFalhou(false); onChange?.(lista);
+      setStores(lista); setEmail(!!r.data.emailAlerts); setZap(r.data.whatsappAlert || null); setZerado(r.data.resetAt || null); setFalhou(false); onChange?.(lista);
     }).catch(() => vivo && setFalhou(true));
     carrega();
     const t = setInterval(carrega, 60_000);
@@ -67,6 +73,18 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
       setStores(lista); setZerado(r.data.resetAt || null); setAberto({}); onChange?.(lista);
     }).catch(() => alert('Não consegui zerar agora. Tente de novo em instantes.')).finally(() => setZerando(false));
   };
+  const salvarZap = (phone: string) => {
+    setZapSalvando(true); setZapMsg(null);
+    api.post('/api/dashboard/stores/whatsapp', { phone }).then(r => {
+      setZap(r.data.whatsappAlert || null); setZapEdit(null);
+      setZapMsg({ ok: !String(r.data.message || '').includes('não saiu'), text: r.data.message || 'Salvo.' });
+    }).catch(e => setZapMsg({ ok: false, text: e?.response?.data?.message || e?.response?.data?.error || 'Não consegui salvar agora. Tente de novo em instantes.' }))
+      .finally(() => setZapSalvando(false));
+  };
+  const mostraNumero = (d: string) => {
+    const m = d.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+    return m ? `(${m[1]}) ${m[2]}-${m[3]}` : d;
+  };
   const problemas = (stores || []).filter(s => s.status === 'error');
 
   return <div className="dash-card store-monitor">
@@ -75,6 +93,19 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
         ? <span className="sm-bell" title="Você recebe um aviso no computador quando uma loja parar"><Bell size={18} /> Avisos ligados</span>
         : perm !== 'denied' && <button className="sm-bell" onClick={pedirAviso}><BellOff size={18} /> Ligar avisos</button>)}
       <button className="sm-bell" onClick={zerar} disabled={zerando} title="Falhas e erros passam a contar a partir de agora"><RotateCcw size={18} /> {zerando ? 'Zerando...' : 'Zerar'}</button>
+    </div>
+    <div className="sm-zap">
+      <MessageCircle size={18} />
+      {zapEdit === null
+        ? <>{zap ? <span>Avisos no WhatsApp para <b>{mostraNumero(zap)}</b></span> : <span>Receba um aviso no WhatsApp quando uma loja parar.</span>}
+            <button className="outline" onClick={() => { setZapEdit(zap ? mostraNumero(zap) : ''); setZapMsg(null); }}>{zap ? 'Trocar' : 'Cadastrar número'}</button>
+            {zap && <button className="outline" disabled={zapSalvando} onClick={() => confirm('Parar de receber os avisos no WhatsApp?') && salvarZap('')}>Desligar</button>}</>
+        : <form onSubmit={e => { e.preventDefault(); salvarZap(zapEdit); }}>
+            <input value={zapEdit} onChange={e => setZapEdit(e.target.value)} placeholder="(44) 99999-8888" inputMode="tel" aria-label="Seu WhatsApp para os avisos" autoFocus />
+            <button disabled={zapSalvando || !zapEdit.trim()}>{zapSalvando ? 'Conferindo...' : 'Salvar e testar'}</button>
+            <button type="button" className="outline" onClick={() => setZapEdit(null)}>Cancelar</button>
+          </form>}
+      {zapMsg && <small className={zapMsg.ok ? 'sm-zap-ok' : 'sm-zap-err'}>{zapMsg.text}</small>}
     </div>
     {zerado && <div className="sm-since">Contando desde {new Date(zerado).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}, quando você zerou.</div>}
     <div className="dash-body">
@@ -97,10 +128,13 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
                 {s.details.map((d, i) => <div key={i} className="sm-detail">{d}</div>)}
               </div>
               {temLog && <button className="outline sm-toggle" onClick={() => setAberto(a => ({ ...a, [s.marketplace]: !ver }))} aria-expanded={ver}>
-                {ver ? <ChevronUp size={17} /> : <ChevronDown size={17} />} {ver ? 'Esconder log' : `Ver log (${s.errors.length})`}</button>}
+                {ver ? <ChevronUp size={17} /> : <ChevronDown size={17} />} {ver ? 'Esconder log' : (() => {
+                  const n = s.errors.filter(e => e.level !== 'info').length;
+                  return n > 0 ? `Ver log (${n} ${n === 1 ? 'erro' : 'erros'})` : 'Ver log';
+                })()}</button>}
             </div>
-            {temLog && ver && <div className="sm-log" role="log" aria-label={`Erros ${s.name} nas últimas 24 horas`}>
-              {s.errors.map((e, i) => <div key={i} className="sm-log-line">
+            {temLog && ver && <div className="sm-log" role="log" aria-label={`Registro ${s.name}: erros das últimas 24 horas e atividade das últimas 3 horas`}>
+              {s.errors.map((e, i) => <div key={i} className={`sm-log-line ${e.level === 'info' ? 'sm-log-info' : ''}`}>
                 <span className="sm-log-time">{hora(e.at)}</span>
                 <span className="sm-log-kind">{e.kind}</span>
                 <span className="sm-log-msg">{e.message}{(e.automation || e.channel) && <em> — {[e.automation, e.channel].filter(Boolean).join(' → ')}</em>}</span>

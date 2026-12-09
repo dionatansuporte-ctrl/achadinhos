@@ -16,11 +16,13 @@ public class ConfiguracoesController {
     private final Configuracoes cfg;
     private final Db db;
     private final br.ofertasdahora.envio.MonitorLojas monitor;
+    private final org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp;
 
-    public ConfiguracoesController(Configuracoes cfg, Db db, br.ofertasdahora.envio.MonitorLojas monitor) {
+    public ConfiguracoesController(Configuracoes cfg, Db db, br.ofertasdahora.envio.MonitorLojas monitor, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp) {
         this.cfg = cfg;
         this.db = db;
         this.monitor = monitor;
+        this.whatsApp = whatsApp;
     }
 
     /** Monitor de envios por loja da tela inicial (2026-12-09): situação, motivo e registro dos erros. */
@@ -30,6 +32,38 @@ public class ConfiguracoesController {
         r.put("stores", monitor.situacao(Usuario.de(req).id()));
         r.put("resetAt", monitor.zeradoEm(Usuario.de(req).id()));
         r.put("emailAlerts", cfg.tem("SMTP_HOST", "SMTP_USER", "SMTP_PASS"));
+        String zap = cfg.get("ALERT_WHATSAPP");
+        r.put("whatsappAlert", zap == null || zap.isBlank() ? null : zap.replaceAll("@.*", ""));
+        return r;
+    }
+
+    /**
+     * Número que recebe no WhatsApp os avisos do monitor (2026-12-09). Confere se tem WhatsApp (acha o formato com
+     * ou sem o nono dígito), salva e manda uma mensagem de teste. Vazio desliga.
+     */
+    @PostMapping("/api/dashboard/stores/whatsapp")
+    public Map<String, Object> avisoWhatsApp(@RequestBody(required = false) Map<String, Object> corpo, HttpServletRequest req) {
+        Usuario u = Usuario.de(req);
+        if (!u.admin()) throw ErroHttp.proibido("Somente administradores podem mudar o número dos avisos.");
+        String d = corpo == null || corpo.get("phone") == null ? "" : String.valueOf(corpo.get("phone")).replaceAll("\\D", "");
+        if (d.isEmpty()) {
+            cfg.salva(Map.of("ALERT_WHATSAPP", ""), u.id());
+            Map<String, Object> r = monitorLojas(req); r.put("message", "Avisos no WhatsApp desligados."); return r;
+        }
+        if (d.length() == 10 || d.length() == 11) d = "55" + d;
+        if (d.length() < 12 || d.length() > 13) throw ErroHttp.invalido("Número inválido. Use DDD + número, por exemplo (44) 99999-8888.");
+        String jid;
+        try { jid = whatsApp.getObject().resolveTelefone(d, null); }
+        catch (Exception e) { throw ErroHttp.invalido("Não consegui conferir o número agora: o WhatsApp do robô está conectado? (" + e.getMessage() + ")"); }
+        if (jid == null) throw ErroHttp.invalido("Esse número não tem WhatsApp. Confira o DDD e os dígitos.");
+        cfg.salva(Map.of("ALERT_WHATSAPP", jid.replaceAll("@.*", "")), u.id());
+        Map<String, Object> r = monitorLojas(req);
+        try {
+            whatsApp.getObject().enviaTexto(jid, "✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô das Ofertas_", null, null);
+            r.put("message", "Número salvo! Mandei uma mensagem de teste para ele.");
+        } catch (Exception e) {
+            r.put("message", "Número salvo, mas a mensagem de teste não saiu: " + e.getMessage());
+        }
         return r;
     }
 

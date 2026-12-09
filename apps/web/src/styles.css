@@ -805,6 +805,17 @@ button.sm-bell:hover{background:rgba(255,255,255,.22)}
 .sm-log-kind{color:#ff8f8f;font-weight:700}
 .sm-log-msg{word-break:break-word}
 .sm-log-msg em{color:#9aa0aa;font-style:normal}
+.sm-log{max-height:380px}
+.sm-zap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 18px;border-bottom:1px solid rgba(0,0,0,.07);font-size:14px}
+.sm-zap>svg{color:#25a35a;flex:none}
+.sm-zap button{padding:5px 12px;font-size:13px}
+.sm-zap form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.sm-zap input{width:180px;padding:6px 10px}
+.sm-zap small{flex-basis:100%}
+.sm-zap-ok{color:#1d8a4b}
+.sm-zap-err{color:#c0392b}
+.sm-log-info .sm-log-kind{color:#8fc3ff}
+.sm-log-info .sm-log-msg{color:#c9cbd1}
 .health-warn{background:#fff4d6;border-color:#f0d58a}
 .health-warn .health-icon,.health-warn .health-pill{background:#c98a00}
 .health-warn b{color:#8a5a00}

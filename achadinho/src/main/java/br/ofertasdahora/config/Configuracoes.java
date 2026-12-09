@@ -23,12 +23,14 @@ public class Configuracoes {
             "AMAZON_PARTNER_TAG", "AMAZON_CREDENTIAL_ID", "AMAZON_CREDENTIAL_SECRET",
             "META_ACCESS_TOKEN", "META_PHONE_NUMBER_ID", "META_WABA_ID", "META_IG_USER_ID", "META_API_VERSION",
             "TELEGRAM_BOT_TOKEN", "TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_USER_SESSION",
-            "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM");
+            "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM",
+            // Número que recebe no WhatsApp os avisos do monitor de envios (loja parada / voltou), 2026-12-09.
+            "ALERT_WHATSAPP");
 
     /** Identificadores públicos podem aparecer por extenso; segredos, não. */
     private static final Set<String> PUBLICAS = Set.of("SHOPEE_AFFILIATE_SUFFIX", "ML_AFFILIATE_SUFFIX", "ML_AFFILIATE_TAG", "AMAZON_PARTNER_TAG",
             "AMAZON_CREDENTIAL_ID", "ML_REDIRECT_URI", "META_API_VERSION", "ML_CLIENT_ID", "SHOPEE_APP_ID",
-            "META_PHONE_NUMBER_ID", "META_WABA_ID", "META_IG_USER_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_FROM", "TELEGRAM_API_ID");
+            "META_PHONE_NUMBER_ID", "META_WABA_ID", "META_IG_USER_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_FROM", "TELEGRAM_API_ID", "ALERT_WHATSAPP");
 
     private static final long TTL_MS = 10_000;
     private final Db db;
