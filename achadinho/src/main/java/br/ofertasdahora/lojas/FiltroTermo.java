@@ -61,7 +61,11 @@ public final class FiltroTermo {
         List<String> formas = new ArrayList<>();
         formas.add(root);
         formas.addAll(SINONIMOS.getOrDefault(head, List.of()));
-        for (String f : formas) if (Pattern.compile("(^|[^a-z0-9])" + Pattern.quote(f).replace(" ", "\\E[\\s-]*\\Q")).matcher(t).find()) return true;
+        // Forma curta (cam, som, tv, pc) só vale como palavra inteira, com plural: senão "cam" pegava "Camisa".
+        for (String f : formas) {
+            String fim = f.length() <= 3 ? "s?(?![a-z0-9])" : "";
+            if (Pattern.compile("(^|[^a-z0-9])" + Pattern.quote(f).replace(" ", "\\E[\\s-]*\\Q") + fim).matcher(t).find()) return true;
+        }
         return false;
     }
 
@@ -80,5 +84,32 @@ public final class FiltroTermo {
         if (heads.isEmpty()) return base;
         List<Oferta> matched = base.stream().filter(o -> heads.stream().anyMatch(h -> tituloTem(o.title, h))).toList();
         return matched.size() * 2 >= base.size() ? matched : base;
+    }
+
+    /** O título é do tema da automação? (combina com ao menos um termo, pelo filtro estrito). Sem termos, tudo é. */
+    public static boolean doTema(String title, List<String> terms, boolean kidOk) {
+        if (terms.isEmpty()) return true;
+        if (title == null || title.isBlank()) return false;
+        Oferta o = new Oferta();
+        o.title = title;
+        List<Oferta> um = List.of(o);
+        for (String t : terms) if (!combina(t, um, kidOk).isEmpty()) return true;
+        return false;
+    }
+
+    /**
+     * Versão estrita para listas que não vieram de busca pelo termo (vitrine de afiliados do Mercado Livre, a mesma
+     * para todas as automações): só passa o que tem a palavra principal do termo, nunca "tudo". Termo vazio ou só
+     * com palavras genéricas não confirma nada e devolve vazio (a vitrine mandava bermuda no grupo de Pesca).
+     */
+    public static List<Oferta> combina(String term, List<Oferta> offers, boolean kidOk) {
+        if (term == null || term.isBlank() || offers.isEmpty()) return List.of();
+        List<String> heads = cabecas(term);
+        if (heads.isEmpty()) return List.of();
+        boolean kidAllowed = kidOk || infantil(term);
+        return offers.stream()
+                .filter(o -> kidAllowed || !infantil(o.title))
+                .filter(o -> heads.stream().anyMatch(h -> tituloTem(o.title, h)))
+                .toList();
     }
 }

@@ -365,11 +365,12 @@ public class MercadoLivre {
             if (v.isEmpty()) throw e;
             if (page > 1) return List.of();
             boolean comDesconto = minDiscount != null && minDiscount > 0;
-            List<String> termo = palavras3(keyword == null ? "" : keyword);
-            List<Oferta> ofertas = new ArrayList<>(v.stream().filter(o -> !comDesconto || o.desconto() >= minDiscount).toList());
-            Map<String, Integer> pontos = new HashMap<>();
-            for (Oferta o : ofertas) pontos.put(o.itemId, (!termo.isEmpty() && palavras3(o.title).containsAll(termo) ? 1000 : 0) + o.desconto());
-            ofertas.sort((a, b) -> pontos.get(b.itemId) - pontos.get(a.itemId));
+            // Só o que combina com o termo da automação (2026-12-09: a vitrine é a mesma para todas e mandava bermuda
+            // no grupo de Pesca e no Infantil). Nada combinando, o erro da API sobe e a automação busca na Shopee.
+            List<Oferta> ofertas = new ArrayList<>(FiltroTermo.combina(keyword, v, true).stream()
+                    .filter(o -> !comDesconto || o.desconto() >= minDiscount).toList());
+            if (ofertas.isEmpty()) throw e;
+            ofertas.sort((a, b) -> b.desconto() - a.desconto());
             int lim = Math.min(Math.max(limit <= 0 ? 10 : limit, 1), 50);
             if (ofertas.size() > lim) ofertas = new ArrayList<>(ofertas.subList(0, lim));
             String sufixo = cfg.get("ML_AFFILIATE_SUFFIX");

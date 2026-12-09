@@ -208,9 +208,10 @@ public class Busca {
         for (List<Oferta> l : raw) {
             List<Oferta> inCat = exclude.isEmpty() ? l : l.stream().filter(o -> o.categoryIds == null || o.categoryIds.isEmpty() || !exclude.contains(o.categoryIds.get(0))).toList();
             inCat = filtraVendidos(inCat, minSales);
-            // Ofertas da vitrine de afiliados do Mercado Livre não vieram de busca pelo termo: passam sem o filtro.
-            boolean daVitrine = !inCat.isEmpty() && inCat.stream().allMatch(o -> o.vitrine);
-            lists.add(strict && !daVitrine ? FiltroTermo.filtra(keyword, inCat, kidOk) : inCat);
+            // Ofertas da vitrine de afiliados do Mercado Livre não vieram de busca pelo termo: filtro estrito, só passa
+            // o que tem a palavra do termo (antes passavam sem filtro e caíam em grupo de outro tema).
+            boolean daVitrine = !inCat.isEmpty() && inCat.stream().anyMatch(o -> o.vitrine);
+            lists.add(daVitrine ? FiltroTermo.combina(keyword, inCat, kidOk) : strict ? FiltroTermo.filtra(keyword, inCat, kidOk) : inCat);
         }
         if (!derived.isEmpty()) {
             Set<String> seen = new HashSet<>();

@@ -3,6 +3,7 @@ package br.ofertasdahora.ofertas;
 import br.ofertasdahora.cupons.Cupons;
 import br.ofertasdahora.db.Db;
 import br.ofertasdahora.lojas.Busca;
+import br.ofertasdahora.lojas.FiltroTermo;
 import br.ofertasdahora.lojas.TituloChave;
 import br.ofertasdahora.util.Texto;
 import org.springframework.stereotype.Service;
@@ -322,8 +323,13 @@ public class Automacoes {
             Map<Map<String, Object>, List<Map<String, Object>>> livres = new IdentityHashMap<>();
             Map<Map<String, Object>, Long> ultimo = new IdentityHashMap<>();
             List<Map<String, Object>> candidatos = new ArrayList<>();
+            // Só ofertas do tema da automação (2026-12-09): a vitrine do Mercado Livre gravou ofertas genéricas nas
+            // listas de todos os grupos, e daqui elas voltariam a sair no grupo errado.
+            List<String> termosTema = Busca.termos(Texto.mapa(rules.get("shopeeSearch")));
+            boolean kidOk = FiltroTermo.temaInfantil(termosTema);
             for (Map<String, Object> p : guardados) {
                 if (!passaRegras(p, rules)) continue;
+                if (!FiltroTermo.doTema(Texto.str(p.get("title")), termosTema, kidOk)) continue;
                 List<Map<String, Object>> livre = new ArrayList<>();
                 long ult = 0;
                 for (Map<String, Object> c : channels) {
