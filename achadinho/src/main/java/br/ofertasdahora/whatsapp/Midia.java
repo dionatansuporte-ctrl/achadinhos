@@ -98,6 +98,20 @@ public final class Midia {
         return out.toByteArray();
     }
 
+    /** JPEG com a qualidade escolhida (0 a 1); o padrão do Java é 0,75. */
+    public static byte[] jpeg(BufferedImage img, float qualidade) throws IOException {
+        javax.imageio.ImageWriter w = ImageIO.getImageWritersByFormatName("jpg").next();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (javax.imageio.stream.ImageOutputStream ios = ImageIO.createImageOutputStream(out)) {
+            w.setOutput(ios);
+            javax.imageio.ImageWriteParam p = w.getDefaultWriteParam();
+            p.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+            p.setCompressionQuality(qualidade);
+            w.write(null, new javax.imageio.IIOImage(img, null, null), p);
+        } finally { w.dispose(); }
+        return out.toByteArray();
+    }
+
     /** Converte qualquer imagem para JPEG (o WhatsApp lida melhor com JPEG; webp da Shopee às vezes falha). */
     public static Imagem comoJpeg(Imagem img) {
         if ("image/jpeg".equals(img.mime())) return img;

@@ -617,7 +617,9 @@ public class WhatsApp {
         try {
             BufferedImage src = ImageIO.read(new ByteArrayInputStream(Midia.baixa(imageUrl).bytes()));
             if (src == null) throw new IllegalStateException("formato de imagem que o Java não lê");
-            double esc = Math.min(1.0, 1280.0 / Math.max(src.getWidth(), src.getHeight()));
+            // 1080 px e JPEG 0,8 (pedido do usuário em 2026-12-10: foto aparecer logo): arquivo mais leve, baixa
+            // rápido até no 4G fraco, sem perda visível no celular.
+            double esc = Math.min(1.0, 1080.0 / Math.max(src.getWidth(), src.getHeight()));
             int w = Math.max(1, (int) Math.round(src.getWidth() * esc)), h = Math.max(1, (int) Math.round(src.getHeight() * esc));
             BufferedImage dst = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
             java.awt.Graphics2D g = dst.createGraphics();
@@ -626,11 +628,11 @@ public class WhatsApp {
             g.fillRect(0, 0, w, h);
             g.drawImage(src, 0, 0, w, h, null);
             g.dispose();
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            ImageIO.write(dst, "jpg", out);
-            byte[] dados = out.toByteArray();
+            byte[] dados = Midia.jpeg(dst, 0.8f);
+            // Prévia que aparece antes de baixar: 200 px em vez de 100, para o produto ser reconhecível
+            // para quem está com o download automático desligado.
             img = new ImageMessageBuilder().mimetype("image/jpeg").caption(legenda).width(w).height(h)
-                    .jpegThumbnail(Midia.miniatura(dados, 100)).build();
+                    .jpegThumbnail(Midia.miniatura(dados, 200)).build();
             Object conn = null;
             for (Class<?> c = api.getClass(); c != null && conn == null; c = c.getSuperclass()) {
                 try { java.lang.reflect.Field f = c.getDeclaredField("mediaConnectionService"); f.setAccessible(true); conn = f.get(api); }
