@@ -308,9 +308,9 @@ public class MonitorLojas {
             }
             if (para == null || !email.configurado()) continue;
             String texto = erro
-                    ? oi + "\n\nPassando para avisar que as ofertas " + Lojas.da(loja) + " pararam de sair.\n\n" + msg + "\n\nDá uma olhadinha na tela inicial do Robô das Ofertas. Assim que voltar ao normal, eu te aviso por aqui. 😉"
+                    ? oi + "\n\nPassando para avisar que as ofertas " + Lojas.da(loja) + " pararam de sair.\n\n" + msg + "\n\nDá uma olhadinha na tela inicial do Robô de Ofertas 2.0. Assim que voltar ao normal, eu te aviso por aqui. 😉"
                     : oi + "\n\nBoa notícia: " + msg + "\n\nQualquer coisa, estou de olho. 😉";
-            try { email.envia(para, (erro ? "⚠️ " + nome + " sem enviar ofertas" : "✅ " + nome + " voltou a enviar") + " · Robô das Ofertas", texto, null); }
+            try { email.envia(para, (erro ? "⚠️ " + nome + " sem enviar ofertas" : "✅ " + nome + " voltou a enviar") + " · Robô de Ofertas 2.0", texto, null); }
             catch (RuntimeException e) { log.error("[monitor] e-mail: {}", e.getMessage()); }
         }
     }

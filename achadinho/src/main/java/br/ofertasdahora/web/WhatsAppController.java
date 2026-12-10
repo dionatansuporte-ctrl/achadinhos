@@ -149,7 +149,7 @@ public class WhatsAppController {
             cfg.putAll(camposCanal(ch));
             db.atualiza("Channel", id, Map.of("name", ch.name(), "configJson", cfg));
             if (!ch.canPost()) throw new ErroHttp(409, "Nenhum número conectado é dono ou administrador deste canal agora, então não deu para publicar.");
-            wa.enviaTexto((String) c.get("destination"), "✅ Teste do Robô das Ofertas: este canal está pronto para receber as ofertas!", null, ch.session());
+            wa.enviaTexto((String) c.get("destination"), "✅ Teste do Robô de Ofertas 2.0: este canal está pronto para receber as ofertas!", null, ch.session());
             return Map.of("ok", true, "info", ch);
         } catch (ErroHttp e) { throw e; }
         catch (Exception e) { throw new ErroHttp(409, "Desculpe, o teste não saiu: " + e.getMessage()); }

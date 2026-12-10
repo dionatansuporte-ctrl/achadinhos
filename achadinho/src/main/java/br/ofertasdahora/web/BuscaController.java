@@ -148,7 +148,7 @@ public class BuscaController {
         Map<String, Object> token = ml.trocaCodigo(code, (String) oauth.get("codeVerifier"));
         ml.salvaTokens((String) oauth.get("userId"), token);
         db.atualiza("OAuthState", (String) oauth.get("id"), Map.of("consumedAt", Instant.now()));
-        return ResponseEntity.ok("<h2>Mercado Livre conectado com sucesso.</h2><p>Você pode fechar esta janela e voltar ao Robô das Ofertas.</p>");
+        return ResponseEntity.ok("<h2>Mercado Livre conectado com sucesso.</h2><p>Você pode fechar esta janela e voltar ao Robô de Ofertas 2.0.</p>");
     }
 
     @PostMapping("/api/integrations/mercadolivre/refresh")

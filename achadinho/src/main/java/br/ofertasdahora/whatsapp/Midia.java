@@ -51,6 +51,8 @@ public final class Midia {
 
     /** Baixa a imagem (até 8 MB). */
     public static Imagem baixa(String url) throws IOException {
+        // Imagem de cupom do listão: desenhada aqui mesmo, não vem da internet.
+        if (br.ofertasdahora.cupons.CupomImagem.eh(url)) return new Imagem(br.ofertasdahora.cupons.CupomImagem.jpeg(url), "image/jpeg");
         try {
             String atual = url;
             HttpResponse<InputStream> r = null;

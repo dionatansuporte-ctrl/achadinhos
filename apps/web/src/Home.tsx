@@ -71,7 +71,7 @@ export default function Home({ after }: { after?: React.ReactNode }) {
   const nextIdx = steps.findIndex(s => !s.done);
   return <section className="page home">
     <div className="hero">
-      <div><h1>Bem-vindo ao<br />Robô das Ofertas!</h1><p>Seu painel completo para gerenciar ofertas, grupos e automações.</p></div>
+      <div><h1>Bem-vindo ao<br />Robô de Ofertas 2.0!</h1><p>Seu painel completo para gerenciar ofertas, grupos e automações.</p></div>
       <div className="hero-art" aria-hidden="true"><ShoppingCart size={120} strokeWidth={1.8} /><span><Percent size={30} strokeWidth={3} /></span></div>
     </div>
 
@@ -101,7 +101,7 @@ export default function Home({ after }: { after?: React.ReactNode }) {
     </div>
 
     {off
-      ? <div className="health health-off"><span className="health-icon"><WifiOff size={30} /></span><div><b>Sem resposta do sistema</b><small>Não consegui falar com o Robô das Ofertas. Confira se ele está ligado (ícone perto do relógio).</small></div><span className="health-pill"><WifiOff size={18} /> Offline</span></div>
+      ? <div className="health health-off"><span className="health-icon"><WifiOff size={30} /></span><div><b>Sem resposta do sistema</b><small>Não consegui falar com o Robô de Ofertas 2.0. Confira se ele está ligado (ícone perto do relógio).</small></div><span className="health-pill"><WifiOff size={18} /> Offline</span></div>
       : parados.length > 0
       ? <div className="health health-warn"><span className="health-icon"><AlertTriangle size={30} /></span><div><b>Sistema no ar, mas com loja parada</b><small>{parados.map(s => s.name).join(' e ')} sem enviar ofertas. Veja o motivo no Monitor de Envios, lá em cima.</small></div><span className="health-pill"><Wifi size={18} /> Online</span></div>
       : <div className="health"><span className="health-icon"><CheckCircle2 size={34} /></span><div><b>Sistema funcionando!</b><small>Online e pronto para usar.{d?.pending > 0 ? ` ${num(d.pending)} ${d.pending === 1 ? 'envio' : 'envios'} na fila.` : ''}</small></div><span className="health-pill"><Wifi size={18} /> Online</span></div>}

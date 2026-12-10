@@ -25,11 +25,14 @@ public class RemetenteWhatsApp implements Remetente {
             String img = Texto.str(payload.get("imageUrl"));
             if (img == null) img = Texto.str(card.get("imageUrl"));
             boolean grupoComFoto = jid.endsWith("@g.us") && img != null;
-            // Grupos (pedido do usuário em 2026-12-10, depois do teste no grupo 6): oferta no estilo link, com a foto
-            // pequena ao lado do texto. Job com "estiloLink" testa o formato em qualquer destino; "imagemGrande": true
-            // testa a imagem grande em cima (no teste ela não apareceu no celular).
-            if (grupoComFoto || Boolean.TRUE.equals(payload.get("estiloLink")))
-                wa.enviaCartaoLink(jid, text == null ? "" : text, card, img, Boolean.TRUE.equals(payload.get("imagemGrande")), null);
+            // Grupos (pedido do usuário em 2026-12-10): oferta no estilo link com a imagem GRANDE em cima do texto
+            // (o segundo teste no grupo 6 apareceu no celular e ele aprovou: "ficou top"). Se a imagem grande não
+            // subir, o cartão sai com a foto pequena ao lado. "imagemGrande": false no payload força a pequena;
+            // job com "estiloLink" usa o formato em qualquer destino.
+            // "fotoGrande" (listão de cupons com a imagem de cupom): foto grande com o texto na legenda, para destacar.
+            if (img != null && Boolean.TRUE.equals(payload.get("fotoGrande"))) wa.enviaTexto(jid, text == null ? "" : text, img, null);
+            else if (grupoComFoto || Boolean.TRUE.equals(payload.get("estiloLink")))
+                wa.enviaCartaoLink(jid, text == null ? "" : text, card, img, !Boolean.FALSE.equals(payload.get("imagemGrande")), null);
             // Cartão com link (miniatura da foto na prévia) no lugar da foto com legenda.
             else if (!card.isEmpty() && card.get("url") != null) wa.enviaCartao(jid, text == null ? "" : text, card, null);
             else wa.enviaTexto(jid, text == null ? "" : text, Texto.str(payload.get("imageUrl")), null);

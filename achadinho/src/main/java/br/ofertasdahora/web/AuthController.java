@@ -80,8 +80,8 @@ public class AuthController {
             if (email.configurado()) {
                 for (Map<String, Object> a : db.lista("SELECT email FROM \"User\" WHERE role IN ('MASTER','ADMIN') AND status = 'ACTIVE'")) {
                     try {
-                        email.envia((String) a.get("email"), "Novo cadastro aguardando aprovação · Robô das Ofertas",
-                                nome + " (" + mail + ") pediu acesso ao Robô das Ofertas.\n\nAprove ou recuse em: " + webUrl() + "/users");
+                        email.envia((String) a.get("email"), "Novo cadastro aguardando aprovação · Robô de Ofertas 2.0",
+                                nome + " (" + mail + ") pediu acesso ao Robô de Ofertas 2.0.\n\nAprove ou recuse em: " + webUrl() + "/users");
                     } catch (RuntimeException ignorado) { /* aviso opcional */ }
                 }
             }
@@ -227,7 +227,7 @@ public class AuthController {
     public Map<String, Object> testeEmail(HttpServletRequest req) {
         Usuario u = Usuario.de(req);
         try {
-            email.envia(u.email(), "Teste de e-mail · Robô das Ofertas", "Se você recebeu isto, o SMTP está funcionando.");
+            email.envia(u.email(), "Teste de e-mail · Robô de Ofertas 2.0", "Se você recebeu isto, o SMTP está funcionando.");
         } catch (RuntimeException e) {
             throw new ErroHttp(502, e.getMessage());
         }
@@ -278,8 +278,8 @@ public class AuthController {
             try {
                 if (email.configurado()) {
                     Object n = alvo.get("name");
-                    email.envia((String) alvo.get("email"), "Seu acesso foi aprovado · Robô das Ofertas",
-                            "Olá" + (n != null ? ", " + n : "") + "! Seu cadastro no Robô das Ofertas foi aprovado.\n\nEntre em: " + webUrl());
+                    email.envia((String) alvo.get("email"), "Seu acesso foi aprovado · Robô de Ofertas 2.0",
+                            "Olá" + (n != null ? ", " + n : "") + "! Seu cadastro no Robô de Ofertas 2.0 foi aprovado.\n\nEntre em: " + webUrl());
                 }
             } catch (RuntimeException ignorado) { /* aviso opcional */ }
         }

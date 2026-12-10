@@ -76,7 +76,7 @@ try {
 
   # 4. manifesto e zip
   @{
-    app = 'Robô das Ofertas'; createdAt = $agora.ToString('o'); kind = $Tipo; host = $env:COMPUTERNAME; dbBytes = $dbBytes
+    app = 'Robô de Ofertas 2.0'; createdAt = $agora.ToString('o'); kind = $Tipo; host = $env:COMPUTERNAME; dbBytes = $dbBytes
     whatsappSession = $wa; whatsappExtra = @($extra | ForEach-Object { $_.Name.Substring(9) }); engine = 'java'
     restore = 'Arraste este .zip sobre o OfertasDaHora.bat (na raiz do projeto) ou use a opcao Restaurar do menu. Em outra maquina: extraia source/ para uma pasta, coloque o Java 21 e o Maven em achadinho\ferramentas e faca o mesmo com o OfertasDaHora.bat de la.'
   } | ConvertTo-Json | Set-Content (Join-Path $staging 'manifest.json') -Encoding UTF8

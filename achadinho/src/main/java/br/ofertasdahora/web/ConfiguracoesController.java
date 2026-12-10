@@ -63,7 +63,7 @@ public class ConfiguracoesController {
         cfg.salva(Map.of("ALERT_WHATSAPP", jid.replaceAll("@.*", "")), u.id());
         Map<String, Object> r = monitorLojas(req);
         try {
-            whatsApp.getObject().enviaTexto(jid, "✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô das Ofertas_", null, null);
+            whatsApp.getObject().enviaTexto(jid, "✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô de Ofertas 2.0_", null, null);
             r.put("message", conferido ? "Número salvo! Mandei uma mensagem de teste para ele."
                     : "Número salvo e mensagem de teste enviada. O WhatsApp não confirmou o número a tempo: se o teste não chegar em 1 minuto, me avise.");
         } catch (Exception e) {
@@ -81,7 +81,7 @@ public class ConfiguracoesController {
         String hora = java.time.LocalTime.now(java.time.ZoneId.of("America/Sao_Paulo")).withNano(0).withSecond(0).toString();
         String num;
         try {
-            num = monitor.enviaZap("🔔 *Teste do aviso*\n\nOi! Se esta mensagem chegou, está tudo certo: quando alguma loja parar de enviar ofertas, eu te aviso por aqui. 😉\n\nTeste das " + hora + "\n_Robô das Ofertas_", u.id());
+            num = monitor.enviaZap("🔔 *Teste do aviso*\n\nOi! Se esta mensagem chegou, está tudo certo: quando alguma loja parar de enviar ofertas, eu te aviso por aqui. 😉\n\nTeste das " + hora + "\n_Robô de Ofertas 2.0_", u.id());
         } catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) {
             throw ErroHttp.invalido("O WhatsApp do robô não está conectado agora. Conecte em Canais e tente de novo.");
         } catch (Exception e) {

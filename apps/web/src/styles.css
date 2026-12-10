@@ -1,4 +1,4 @@
-/* ===== Robô das Ofertas — tema escuro ===== */
+/* ===== Robô de Ofertas 2.0 — tema escuro ===== */
 :root{
   --bg:#0f1115;
   --surface:#171a21;
@@ -845,3 +845,18 @@ html[data-theme=dark] .health-warn b{color:#ffc94d}
 @media(max-width:600px){.sm-row{flex-wrap:wrap}.sm-log-line{grid-template-columns:1fr}}
 .sm-since{font-size:13px;color:var(--muted);padding:8px 20px 0}
 button.sm-bell:disabled{opacity:.6;cursor:default}
+
+/* Nome "Robô de Ofertas 2.0" (2026-12-10): escrito em texto no lugar das imagens robo-nome.png/logo.png,
+   que traziam o nome antigo. Mesmo estilo: "Robô" grande, "Ofertas" em vermelho com risco embaixo, "2.0" dourado. */
+.brand-nome{display:flex;flex-direction:column;align-items:center;margin-top:10px;line-height:1;font-weight:900;letter-spacing:-.5px;text-shadow:0 3px 6px rgba(0,0,0,.45)}
+.brand-nome b{font-size:34px;color:#fff;font-weight:900}
+.brand-nome>span{font-size:22px;color:#cfd6e4;margin-top:2px;white-space:nowrap}
+.brand-nome em{font-style:normal;color:#ff2d3a;position:relative}
+.brand-nome em::after{content:"";position:absolute;left:-4px;right:-4px;bottom:-5px;height:3px;border-radius:3px;background:#e0141f;transform:rotate(-2deg)}
+.brand-nome i{font-style:normal;color:#f9d45c}
+.auth-marca{display:flex;flex-direction:column;align-items:center;margin:0 auto 18px}
+.auth-marca img{width:130px;height:auto;display:block}
+.auth-marca .brand-nome{text-shadow:none}
+.auth-marca .brand-nome b{color:var(--text)}
+.auth-marca .brand-nome>span{color:var(--muted)}
+@media(max-width:900px){.brand .brand-nome{display:none}}

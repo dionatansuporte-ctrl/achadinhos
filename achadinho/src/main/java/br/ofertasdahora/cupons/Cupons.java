@@ -153,6 +153,10 @@ public class Cupons {
         payload.put("text", text);
         payload.put("affiliateUrl", link == null ? "" : link);
         if (!Texto.vazio(link)) payload.put("card", cartaoListao(marketplace, coupons.size(), link));
+        // Shopee e Mercado Livre: imagem de cupom para destacar (pedido do usuário em 2026-12-10). No grupo vai como
+        // foto grande com o listão na legenda ("fotoGrande"), não como cartão de link com a foto pequena ao lado.
+        String imagem = CupomImagem.url(marketplace);
+        if (imagem != null) { payload.put("imageUrl", imagem); payload.put("fotoGrande", true); }
         for (Map<String, Object> ch : channels) {
             db.insere("PromotionJob", Map.of("automationId", automationId, "channelId", ch.get("id"), "scheduledAt", Instant.now(), "status", "PENDING", "payloadJson", payload, "createdAt", Instant.now()));
         }

@@ -206,7 +206,7 @@ public class TelegramBot {
     /** Link de convite do grupo/canal (o bot precisa ser admin com "Convidar usuários via link"). */
     public String linkConvite(String chatId, String username) {
         try {
-            Map<String, Object> r = Texto.mapa(chamaSemFalha("createChatInviteLink", Map.of("chat_id", chatId, "name", "Robô das Ofertas")));
+            Map<String, Object> r = Texto.mapa(chamaSemFalha("createChatInviteLink", Map.of("chat_id", chatId, "name", "Robô de Ofertas 2.0")));
             if (r.get("invite_link") != null) return String.valueOf(r.get("invite_link"));
         } catch (RuntimeException e) {
             if (username != null && !username.isBlank()) return "https://t.me/" + username.replaceFirst("^@", "");
@@ -271,7 +271,10 @@ public class TelegramBot {
             String legenda = h.length() <= LEGENDA_MAX ? h : null;
             Map<String, Object> q = new LinkedHashMap<>(Map.of("chat_id", chatId, "photo", imageUrl));
             if (legenda != null) { q.put("caption", legenda); q.put("parse_mode", "HTML"); }
-            try { enviado = Texto.mapa(chama("sendPhoto", q)); }
+            // Imagem de cupom (feita aqui, o Telegram não tem de onde baixar): vai direto como arquivo.
+            if (br.ofertasdahora.cupons.CupomImagem.eh(imageUrl)) {
+                try { enviado = fotoPorArquivo(chatId, imageUrl, legenda); } catch (Exception x) { enviado = null; }
+            } else try { enviado = Texto.mapa(chama("sendPhoto", q)); }
             catch (IllegalStateException e) {
                 if (!String.valueOf(e.getMessage()).startsWith("PHOTO:")) throw e;
                 try { enviado = fotoPorArquivo(chatId, imageUrl, legenda); } catch (Exception x) { enviado = null; } // sem foto não perde a oferta

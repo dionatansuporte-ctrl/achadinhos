@@ -72,7 +72,7 @@ public final class Lancador {
         if (portaOcupada()) { abrePainel(); System.exit(0); }
 
         criaIcone();
-        aviso("Ligando o Robô das Ofertas...");
+        aviso("Ligando o Robô de Ofertas 2.0...");
         ligaPostgres();
         Files.deleteIfExists(raiz.resolve("dados/PARADO"));
         boolean primeira = true;
@@ -137,7 +137,7 @@ public final class Lancador {
     private static void esperaEAbre() {
         Thread.startVirtualThread(() -> {
             for (int i = 0; i < 180 && !parando; i++) {
-                if (portaOcupada()) { aviso("Robô das Ofertas ligado. Clique duas vezes no ícone para abrir o painel."); abrePainel(); return; }
+                if (portaOcupada()) { aviso("Robô de Ofertas 2.0 ligado. Clique duas vezes no ícone para abrir o painel."); abrePainel(); return; }
                 try { Thread.sleep(1000); } catch (InterruptedException x) { return; }
             }
         });
@@ -183,14 +183,14 @@ public final class Lancador {
         menu.add(reiniciar);
         menu.addSeparator();
         menu.add(parar);
-        icone = new TrayIcon(desenhaIcone(), "Robô das Ofertas", menu);
+        icone = new TrayIcon(desenhaIcone(), "Robô de Ofertas 2.0", menu);
         icone.setImageAutoSize(true);
         icone.addActionListener(e -> abrePainel()); // clique duplo abre o painel
         try { SystemTray.getSystemTray().add(icone); } catch (AWTException e) { icone = null; }
     }
 
     private static void aviso(String t) {
-        if (icone != null) icone.displayMessage("Robô das Ofertas", t, TrayIcon.MessageType.NONE);
+        if (icone != null) icone.displayMessage("Robô de Ofertas 2.0", t, TrayIcon.MessageType.NONE);
     }
 
     /** Quadrado laranja com um raio branco (o mesmo desenho do OfertasDaHora.exe). */

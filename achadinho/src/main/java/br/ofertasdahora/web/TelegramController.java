@@ -153,7 +153,7 @@ public class TelegramController {
     public Map<String, Object> testaCanal(@PathVariable String id, HttpServletRequest req) {
         Map<String, Object> c = db.um("SELECT * FROM \"Channel\" WHERE id = :p0 AND \"userId\" = :p1 AND type = 'TELEGRAM'", id, Usuario.de(req).id()).orElseThrow(() -> ErroHttp.naoEncontrado("Canal não encontrado."));
         try {
-            Map<String, Object> r = bot.enviaOferta(String.valueOf(c.get("destination")), "✅ *Teste do Robô das Ofertas*\nAs promoções vão chegar aqui em \"" + c.get("name") + "\".", null);
+            Map<String, Object> r = bot.enviaOferta(String.valueOf(c.get("destination")), "✅ *Teste do Robô de Ofertas 2.0*\nAs promoções vão chegar aqui em \"" + c.get("name") + "\".", null);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ok", true); out.put("link", TelegramBot.linkDoPost(String.valueOf(c.get("destination")), r));
             return out;

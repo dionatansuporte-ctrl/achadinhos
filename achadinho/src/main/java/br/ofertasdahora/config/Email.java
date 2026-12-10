@@ -49,7 +49,7 @@ public class Email {
             String de = cfg.get("SMTP_FROM");
             if (de == null) de = cfg.get("SMTP_USER");
             if (de.contains("<")) h.setFrom(new InternetAddress(de));
-            else h.setFrom(new InternetAddress(de, "Robô das Ofertas", "UTF-8"));
+            else h.setFrom(new InternetAddress(de, "Robô de Ofertas 2.0", "UTF-8"));
             h.setTo(para);
             h.setSubject(assunto);
             h.setText(texto, html != null ? html : "<pre style=\"font:15px system-ui\">" + escapa(texto) + "</pre>");
@@ -65,12 +65,12 @@ public class Email {
 
     public void enviaCodigoDeSenha(String para, String codigo, int minutos) {
         String texto = String.join("\n",
-                "Recebemos um pedido para trocar a senha da sua conta Robô das Ofertas.", "",
+                "Recebemos um pedido para trocar a senha da sua conta Robô de Ofertas 2.0.", "",
                 "Seu código: " + codigo, "",
                 "Ele vale por " + minutos + " minutos. Se não foi você, ignore este e-mail: nada muda.");
         String html = """
                 <div style="font-family:system-ui,Segoe UI,sans-serif;max-width:480px;margin:auto;padding:24px;color:#222">
-                  <h2 style="margin:0 0 12px">Trocar senha · Robô das Ofertas</h2>
+                  <h2 style="margin:0 0 12px">Trocar senha · Robô de Ofertas 2.0</h2>
                   <p>Recebemos um pedido para trocar a senha da sua conta.</p>
                   <p style="margin:20px 0">Seu código:</p>
                   <div style="font-size:34px;font-weight:800;letter-spacing:8px;background:#f3f4f6;border-radius:12px;padding:16px;text-align:center">%s</div>
