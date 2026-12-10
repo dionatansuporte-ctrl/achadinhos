@@ -84,7 +84,7 @@ export function defaultCardTemplate() {
     "🛒 *Comprar: {{store}}* 👇",
     "{{affiliateUrl}}",
     "",
-    "⚠️ As promoções são por tempo limitado e podem mudar a qualquer momento."
+    "⚠️ As promoções são por tempo limitado."
   ].join("\n");
 }
 
@@ -128,7 +128,7 @@ export function defaultOfferTemplate() {
     "🛒 *COMPRAR AGORA:*",
     "{{affiliateUrl}}",
     "",
-    "⚠️ As promoções são por tempo limitado e podem mudar a qualquer momento."
+    "⚠️ As promoções são por tempo limitado."
   ].join("\n");
 }
 

@@ -85,12 +85,12 @@ public final class Modelo {
     public static String padrao() {
         return String.join("\n", "🔥 *OFERTA DO DIA!*", "", "🛍️ *{{title}}*", "", "💰 *DE* ~{{oldPrice}}~", "🔥 *POR APENAS {{price}}*", "",
                 "🏷️ *{{discountPercent}} DE DESCONTO*", "🎟️ *Cupom: {{coupon}}*", "", "🛒 *COMPRAR AGORA:*", "{{affiliateUrl}}", "",
-                "⚠️ As promoções são por tempo limitado e podem mudar a qualquer momento.");
+                "⚠️ As promoções são por tempo limitado.");
     }
 
     /** Modelo do formato cartão: nome e foto já vão no cartão, o texto fica com preço, desconto, cupom e link. */
     public static String padraoCartao() {
         return String.join("\n", "🔥 *Oferta do dia*", "💰 {{fromTo}}", "🏷️ {{discount}}", "🎟️ Cupom *{{coupon}}*", "🛒 *Comprar: {{store}}* 👇", "{{affiliateUrl}}", "",
-                "⚠️ As promoções são por tempo limitado e podem mudar a qualquer momento.");
+                "⚠️ As promoções são por tempo limitado.");
     }
 }
