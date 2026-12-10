@@ -42,7 +42,10 @@ public class Shopee {
     private final Configuracoes cfg;
     private final Map<String, String> linksRastreados = new ConcurrentHashMap<>();
 
-    public Shopee(Configuracoes cfg) { this.cfg = cfg; }
+    /** Aviso no WhatsApp quando o link troca para o normal (pedido do usuário em 2026-12-10). */
+    private final org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.envio.AvisoZap> aviso;
+
+    public Shopee(Configuracoes cfg, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.envio.AvisoZap> aviso) { this.cfg = cfg; this.aviso = aviso; }
 
     public boolean configurada() { return cfg.tem("SHOPEE_APP_ID", "SHOPEE_SECRET"); }
 
@@ -248,6 +251,11 @@ public class Shopee {
             return link;
         } catch (RuntimeException e) {
             log.error("[shopee] link com origem {} falhou, vai o link normal: {}", origin, e.getMessage());
+            // Uma vez por hora no máximo: se a Shopee ficar fora, cada envio falharia aqui.
+            try {
+                br.ofertasdahora.envio.AvisoZap z = aviso.getIfAvailable();
+                if (z != null) z.unico("shopee-link", java.time.Duration.ofHours(1), "🔗 *Shopee: troca de link*\n\nNão consegui gerar o link da Shopee marcado com o grupo, então a oferta foi com o link de afiliado normal (a comissão continua, só a tela Vendas não mostra de qual grupo veio).\n\n_Motivo: " + Texto.corta(String.valueOf(e.getMessage()), 220) + "_\n\nSe repetir muito, confira o App ID e o Secret da Shopee em Configurações. 😉");
+            } catch (RuntimeException ignorado) { }
             return null;
         }
     }

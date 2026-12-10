@@ -66,7 +66,10 @@ public class MlAfiliado {
     private final LinkedHashMap<String, String> cache = new LinkedHashMap<>(256, 0.75f, true);
     private boolean cacheLido = false;
 
-    public MlAfiliado(Configuracoes cfg) { this.cfg = cfg; }
+    /** Aviso no WhatsApp quando os links trocam para o reserva e quando voltam (pedido do usuário em 2026-12-10). */
+    private final org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.envio.AvisoZap> aviso;
+
+    public MlAfiliado(Configuracoes cfg, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.envio.AvisoZap> aviso) { this.cfg = cfg; this.aviso = aviso; }
 
     // ---------- Cadastro ----------
 
@@ -283,8 +286,29 @@ public class MlAfiliado {
         if (novo != estado) {
             if (novo == Estado.VALIDA) log.info("[ml-afiliado] sessão válida");
             else log.warn("[ml-afiliado] {}: {}", novo, msg);
+            avisaTroca(estado, novo, msg);
         }
         estado = novo; mensagem = msg; conferidoEm = Instant.now();
+    }
+
+    /**
+     * Sessão vencida ou gerador fora: os links do Mercado Livre passam a sair com o link reserva (URL + sufixo).
+     * Avisa na troca e na volta; o mesmo problema não repete o aviso em 6 h (o reinício do sistema zera o estado).
+     */
+    private void avisaTroca(Estado antes, Estado novo, String msg) {
+        try {
+            br.ofertasdahora.envio.AvisoZap z = aviso.getIfAvailable();
+            if (z == null) return;
+            boolean ruim = novo == Estado.VENCIDA || novo == Estado.ERRO;
+            boolean eraRuim = antes == Estado.VENCIDA || antes == Estado.ERRO;
+            if (ruim && !eraRuim) {
+                z.unico("ml-link-" + novo, java.time.Duration.ofHours(6), "🔗 *Mercado Livre: troca de link*\n\nOs links do Mercado Livre deixaram de sair pelo gerador oficial e estão indo com o link reserva (com a etiqueta no fim do endereço).\n\n_Motivo: " + Texto.corta(msg, 220) + "_\n\n"
+                        + (novo == Estado.VENCIDA ? "Para voltar ao link oficial, cole os cookies novos em Configurações → Mercado Livre e clique em Testar conexão." : "Vou tentar de novo sozinho em 10 minutos. Se continuar, confira os cookies em Configurações → Mercado Livre.") + " 😉");
+            } else if (novo == Estado.VALIDA && eraRuim) {
+                z.esquece("ml-link-VENCIDA"); z.esquece("ml-link-ERRO");
+                z.mensagem("✅ *Mercado Livre: link oficial voltou*\n\nOs links do Mercado Livre voltaram a sair pelo gerador oficial. Tudo certo! 😉");
+            }
+        } catch (RuntimeException e) { log.warn("[ml-afiliado] aviso de troca de link: {}", e.getMessage()); }
     }
 
     // ---------- Gerador ----------

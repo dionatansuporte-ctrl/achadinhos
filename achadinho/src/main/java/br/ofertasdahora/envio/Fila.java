@@ -38,8 +38,11 @@ public class Fila {
     private final Set<String> saiuSemMarcar = ConcurrentHashMap.newKeySet();
     private volatile boolean iniciada = false;
 
-    public Fila(Db db, Remetentes remetentes, Shopee shopee, MercadoLivre ml) {
-        this.db = db; this.remetentes = remetentes; this.shopee = shopee; this.ml = ml;
+    /** Aviso no WhatsApp de cada oferta que não saiu (pedido do usuário em 2026-12-10). */
+    private final AvisoZap aviso;
+
+    public Fila(Db db, Remetentes remetentes, Shopee shopee, MercadoLivre ml, AvisoZap aviso) {
+        this.db = db; this.remetentes = remetentes; this.shopee = shopee; this.ml = ml; this.aviso = aviso;
     }
 
     /** Pega até `limite` jobs prontos e marca PROCESSING. Datas estão em UTC numa coluna sem fuso: comparar com now() AT TIME ZONE 'utc'. */
@@ -169,6 +172,12 @@ public class Fila {
             }
             esperandoAvisado.remove(jobId);
             log.error("Envio {} falhou{}: {}", jobId, "retry".equals(r) ? ", vai tentar de novo" : "", e.getMessage());
+            // Não saiu de vez (sem nova tentativa): avisa no WhatsApp com o motivo gravado no envio.
+            if (!"retry".equals(r)) {
+                String motivo = null;
+                try { motivo = db.um("SELECT \"errorMessage\" FROM \"PromotionJob\" WHERE id = :p0", jobId).map(x -> Texto.str(x.get("errorMessage"))).orElse(null); } catch (RuntimeException ignorado) { }
+                aviso.falhaEnvio(jobId, motivo != null ? motivo : e.getMessage());
+            }
         }
     }
 
@@ -233,6 +242,7 @@ public class Fila {
             // Pode ter saído (o serviço demorou a confirmar). Não tenta de novo: oferta repetida no grupo é pior que uma a menos.
             try { db.executa("UPDATE \"PromotionJob\" SET status = 'FAILED', \"errorMessage\" = :p1 WHERE id = :p0", jobId, Texto.corta(e.getMessage(), 500)); } catch (RuntimeException ignorado) { }
             log.warn("[envio] {} sem confirmação: {}", jobId, e.getMessage());
+            aviso.falhaEnvio(jobId, e.getMessage());
             naoSaiu();
             return;
         } catch (Exception e) {

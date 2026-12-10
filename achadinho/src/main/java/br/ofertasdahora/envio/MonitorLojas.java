@@ -36,8 +36,11 @@ public class MonitorLojas {
     /** Provedor (não o WhatsApp direto) para não criar dependência circular entre os serviços na partida. */
     private final org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp;
 
-    public MonitorLojas(Db db, Email email, br.ofertasdahora.config.Configuracoes cfg, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp) {
-        this.db = db; this.email = email; this.cfg = cfg; this.whatsApp = whatsApp;
+    /** Fila dos avisos no WhatsApp: se o WhatsApp estiver fora, tenta de novo em vez de perder o aviso. */
+    private final AvisoZap aviso;
+
+    public MonitorLojas(Db db, Email email, br.ofertasdahora.config.Configuracoes cfg, org.springframework.beans.factory.ObjectProvider<br.ofertasdahora.whatsapp.WhatsApp> whatsApp, AvisoZap aviso) {
+        this.db = db; this.email = email; this.cfg = cfg; this.whatsApp = whatsApp; this.aviso = aviso;
     }
 
     /** Uma automação ativa com agenda, e as lojas que ela usa. */
@@ -301,8 +304,7 @@ public class MonitorLojas {
                 String textoZap = erro
                         ? "⚠️ *" + nome + " parou de enviar ofertas*\n\n" + oi + " " + msg + "\n\nDá uma olhadinha no Monitor de Envios da tela inicial: lá está o log com o motivo. Quando voltar ao normal, eu te aviso por aqui. 😉"
                         : "✅ *" + nome + " voltou a enviar*\n\n" + oi + " " + msg + " Qualquer coisa, estou de olho. 😉";
-                try { enviaZap(textoZap, userId); }
-                catch (Exception e) { log.error("[monitor] WhatsApp {}: {}", zap, e.getMessage()); }
+                aviso.mensagem(textoZap);
             }
             if (para == null || !email.configurado()) continue;
             String texto = erro
