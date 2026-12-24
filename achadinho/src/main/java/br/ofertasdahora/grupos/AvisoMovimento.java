@@ -1,5 +1,6 @@
 package br.ofertasdahora.grupos;
 
+import br.ofertasdahora.db.Db;
 import br.ofertasdahora.envio.AvisoZap;
 import br.ofertasdahora.util.Texto;
 import br.ofertasdahora.whatsapp.WhatsApp;
@@ -16,6 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Entradas e saídas dos grupos no grupo de avisos (pedido do usuário em 2026-12-24). São 100 a 180 por dia, então
  * não vai uma mensagem por pessoa: a cada 30 min sai um resumo por grupo, com os números de quem entrou e de quem
  * saiu (até 8 por tipo; o resto vira "+N"). O grupo de avisos e os números do robô ficam de fora.
+ * Só os grupos do usuário: cadastrados para envio ou em que um número dele é administrador (mesma regra do quadro
+ * de Canais). Grupos de outras pessoas, em que o número só participa, não são avisados.
  */
 @Service
 public class AvisoMovimento {
@@ -24,6 +27,7 @@ public class AvisoMovimento {
 
     private record Linha(String groupId, String member, String kind) {}
 
+    private final Db db;
     private final WhatsApp wa;
     private final AvisoZap aviso;
     private final List<Linha> pendentes = new ArrayList<>();
@@ -31,7 +35,8 @@ public class AvisoMovimento {
     private final Set<String> vistos = ConcurrentHashMap.newKeySet();
     private Instant desde = Instant.now();
 
-    public AvisoMovimento(WhatsApp wa, AvisoZap aviso) {
+    public AvisoMovimento(Db db, WhatsApp wa, AvisoZap aviso) {
+        this.db = db;
         this.wa = wa;
         this.aviso = aviso;
         wa.aoMovimentoDeGrupo(this::registra);
@@ -48,6 +53,9 @@ public class AvisoMovimento {
 
     @Scheduled(fixedDelay = 30 * 60_000L, initialDelay = 30 * 60_000L)
     public void resume() {
+        // Lido antes de esvaziar a lista: se o banco falhar, nada se perde e sai no próximo resumo.
+        Set<String> cadastrados = new HashSet<>();
+        for (Map<String, Object> c : db.lista("SELECT destination FROM \"Channel\" WHERE type = 'WHATSAPP_GROUP'")) cadastrados.add(String.valueOf(c.get("destination")));
         List<Linha> lote;
         Instant de;
         synchronized (this) {
@@ -57,6 +65,7 @@ public class AvisoMovimento {
             pendentes.clear();
         }
         if (vistos.size() > 20_000) vistos.clear();
+        lote.removeIf(l -> !cadastrados.contains(l.groupId()) && !wa.somosAdmin(l.groupId()));
         if (lote.isEmpty()) return;
 
         Map<String, List<Linha>> porGrupo = new TreeMap<>(Comparator.comparing(g -> Texto.fold(nomeDe(g))));

@@ -249,6 +249,15 @@ public class WhatsApp {
         return false;
     }
 
+    /** Algum número nosso é administrador do grupo? Pelos últimos dados lidos, sem consultar o WhatsApp. */
+    public boolean somosAdmin(String groupId) {
+        for (WaSessao s : sessoes.values()) {
+            Object[] c = metaCache.get(groupId + "|" + s.id);
+            if (c != null && admin(s, (GroupMetadata) c[0])) return true;
+        }
+        return false;
+    }
+
     /** Grupos de um número (uma consulta só ao WhatsApp), com nome, membros e se ele é administrador. */
     List<Grupo> atualizaGrupos(WaSessao s) {
         LinkedWhatsAppClient api;
