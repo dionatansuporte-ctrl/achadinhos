@@ -129,6 +129,33 @@ public class Shopee {
         return out;
     }
 
+    private static final String QUERY_ITEM = """
+            query Item($itemId: Int64, $shopId: Int64) {
+              productOfferV2(itemId: $itemId, shopId: $shopId, limit: 1) {
+                nodes {
+                  itemId productName imageUrl priceMin priceMax priceDiscountRate
+                  commissionRate commission sales ratingStar shopName productLink offerLink productCatIds
+                }
+              }
+            }""";
+
+    /**
+     * Consulta um produto só (conferir oferta guardada antes de reenviar, pedido do usuário em 2026-12-24).
+     * Vazio = a Shopee não tem mais esse produto em oferta (esgotado, removido ou fora do programa de afiliados).
+     * Falha de rede/credencial sobe como exceção (não dá para concluir nada).
+     */
+    public Optional<Oferta> consultaItem(long shopId, long itemId) {
+        Map<String, Object> v = new HashMap<>();
+        v.put("itemId", itemId);
+        v.put("shopId", shopId);
+        Map<String, Object> d = graphql(QUERY_ITEM, v);
+        for (Object n : Texto.lista(Texto.mapa(d.get("productOfferV2")).get("nodes"))) {
+            Oferta o = normaliza(Texto.mapa(n));
+            if (o != null && String.valueOf(itemId).equals(o.itemId)) return Optional.of(o);
+        }
+        return Optional.empty();
+    }
+
     /** "Mais vendidos" e "maior comissão" numa lista só (BOTH): junta sem repetir e prioriza quem aparece nas duas. */
     public List<Oferta> buscaMelhores(String keyword, Integer categoryId, String sort, int limit, int page) {
         int lim = limit <= 0 ? 10 : limit;

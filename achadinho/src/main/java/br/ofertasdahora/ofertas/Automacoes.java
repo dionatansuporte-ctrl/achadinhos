@@ -27,6 +27,8 @@ public class Automacoes {
     private static final int LISTAS_EXTRAS = 3, PAGINAS_LISTA_EXTRA = 2;
     /** Repetição para cobrir a falta: o produto precisa ter saído no grupo há pelo menos 6 h. */
     private static final long REPETIR_FALTA_MS = 6 * 3_600_000L;
+    /** Ofertas guardadas conferidas na loja por rodada (cada uma é uma consulta; o Mercado Livre espera 1,5 s entre elas). */
+    private static final int MAX_CONFERIR = 4;
     /** Automação com mais de uma loja: a loja sem sair por ela há este tempo ganha uma vaga na rodada. */
     private static final long LOJA_ATRASADA_MS = 60 * 60_000L;
     public static final int REPETIR_APOS_DIAS = 3;
@@ -360,8 +362,9 @@ public class Automacoes {
         // A busca não trouxe nada (loja fora do ar ou, desde 23/11/2026, Mercado Livre sem preço): saem de novo as
         // ofertas já enviadas, guardadas na lista da automação (pedido do usuário em 2026-12-06, "em todos os
         // grupos"). Uma por vez, a que saiu há mais tempo primeiro; nada enviado no grupo há menos de 6 h.
-        // O preço é o da última consulta (pode estar desatualizado; o modelo já avisa que a promoção pode mudar).
+        // Desde 2026-12-24 cada uma é conferida na loja antes (ver abaixo).
         Map<Map<String, Object>, List<Map<String, Object>>> destinoGuardado = new IdentityHashMap<>();
+        String conferNote = "";
         if (chosen.isEmpty() && a.get("listId") != null) {
             List<Map<String, Object>> guardados = db.lista("SELECT p.* FROM \"ListProduct\" lp JOIN \"Product\" p ON p.id = lp.\"productId\" WHERE lp.\"listId\" = :p0 AND p.active AND p.price IS NOT NULL AND p.\"affiliateUrl\" IS NOT NULL ORDER BY p.\"updatedAt\" DESC LIMIT 3000", a.get("listId"));
             // Grupos livres e último envio de cada produto calculados UMA vez (ver comentário acima: refeito a cada
@@ -386,9 +389,41 @@ public class Automacoes {
                 if (livre.isEmpty()) continue;
                 livres.put(p, livre); ultimo.put(p, ult); candidatos.add(p);
             }
-            candidatos.stream()
-                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(ultimo::get))
-                    .limit(perRun == null ? 1 : perRun).forEach(p -> { destinoGuardado.put(p, livres.get(p)); forced.add(p); chosen.add(p); });
+            List<Map<String, Object>> ordem = candidatos.stream()
+                    .sorted(Comparator.comparing((Map<String, Object> p) -> !temDesconto(p)).thenComparingLong(ultimo::get)).toList();
+            // Confere na loja antes de reenviar (pedido do usuário em 2026-12-24): só sai o que ainda está à venda, com
+            // o preço e o desconto de agora. Esgotado/removido sai da lista ativa; sem desconto agora fica de fora.
+            // Se não der para conferir (loja fora, Mercado Livre pediu verificação...), vale o comportamento antigo
+            // (preço da última consulta) para o grupo não ficar sem envio.
+            int quer = perRun == null ? 1 : perRun, conferidos = 0, fora = 0, naoAchou = 0, semDesc = 0, aVenda = 0;
+            List<Map<String, Object>> semConfirmar = new ArrayList<>();
+            String motivoSemConfirmar = null;
+            for (Map<String, Object> p : ordem) {
+                if (chosen.size() >= quer || conferidos >= MAX_CONFERIR) break;
+                if (busca.pulada(p)) continue;
+                conferidos++;
+                Busca.Conferencia cf = busca.confere(p);
+                switch (cf.situacao()) {
+                    case DISPONIVEL -> {
+                        if (!temDesconto(cf.produto())) { semDesc++; continue; }
+                        Map<String, Object> atual = cf.produto();
+                        destinoGuardado.put(atual, livres.get(p)); forced.add(atual); chosen.add(atual); aVenda++;
+                    }
+                    case INDISPONIVEL -> fora++;
+                    case NAO_ACHADA -> naoAchou++;
+                    case SEM_CONFIRMAR -> { semConfirmar.add(p); if (motivoSemConfirmar == null) motivoSemConfirmar = cf.motivo(); }
+                }
+            }
+            for (Map<String, Object> p : semConfirmar) {
+                if (chosen.size() >= quer) break;
+                destinoGuardado.put(p, livres.get(p)); forced.add(p); chosen.add(p);
+            }
+            if (conferidos > 0) {
+                conferNote = " Conferidas na loja: " + conferidos + (aVenda > 0 ? ", " + aVenda + " ainda à venda (preço de agora)" : "")
+                        + (fora > 0 ? ", " + fora + " esgotada(s)/fora do ar (saíram da lista)" : "")
+                        + (naoAchou > 0 ? ", " + naoAchou + " não achada(s) na busca do Mercado Livre (puladas por 24 h)" : "") + (semDesc > 0 ? ", " + semDesc + " sem desconto agora (puladas)" : "")
+                        + (!semConfirmar.isEmpty() ? ", " + semConfirmar.size() + " sem como conferir (" + Texto.corta(motivoSemConfirmar, 120) + ")" : "") + ".";
+            }
         }
         if (chosen.isEmpty() && erroBusca[0] != null) throw erroBusca[0];
         int repeated = (int) chosen.stream().filter(h::isRepeat).count();
@@ -423,7 +458,7 @@ public class Automacoes {
                 ? (destinoGuardado.isEmpty()
                     ? "Nada novo na busca: para não ficar sem envio, " + forced.size() + " produto(s) enviado(s) há mais tempo saíram de novo, com dados atualizados → " + jobs + " envio(s)."
                     : (erroBusca[0] != null ? "A busca falhou (" + erroBusca[0].getMessage() + ")" : "A busca não trouxe ofertas") + ": para não ficar sem envio, " + forced.size()
-                      + " oferta(s) já enviada(s) antes saíram de novo, com o preço da última consulta → " + jobs + " envio(s).")
+                      + " oferta(s) já enviada(s) antes saíram de novo → " + jobs + " envio(s)." + conferNote)
                 : jobs > 0
                 ? chosen.size() + " produto(s) → " + jobs + " envio(s) em " + channels.size() + " grupo(s)." + (repeated > 0 ? " " + repeated + " repetido(s) após " + repeatAfterDays + " dia(s), com dados atualizados." : "")
                   + (skipped[0] > 0 ? " " + skipped[0] + " produto(s) enviados " + repeatNote + " foram pulados" + modelNote.get() + "." : "") + varietyNote + fillerNote + altNote

@@ -296,6 +296,89 @@ public class Busca {
         return d;
     }
 
+    // ---------- Conferência de oferta guardada ----------
+
+    public enum Situacao { DISPONIVEL, INDISPONIVEL, NAO_ACHADA, SEM_CONFIRMAR }
+
+    private static final long NAO_ACHADA_MS = 24 * 3_600_000L;
+    /** Produto do Mercado Livre que a busca pelo nome não achou: fica de fora da conferência por 24 h. */
+    private final Map<String, Long> naoAchadas = new ConcurrentHashMap<>();
+
+    /** Ficou de fora da conferência (o Mercado Livre não achou pelo nome há menos de 24 h)? */
+    public boolean pulada(Map<String, Object> p) {
+        Long t = naoAchadas.get(String.valueOf(p.get("id")));
+        if (t == null) return false;
+        if (System.currentTimeMillis() - t < NAO_ACHADA_MS) return true;
+        naoAchadas.remove(String.valueOf(p.get("id")));
+        return false;
+    }
+
+    /** Resultado da conferência: o produto (com o preço de agora quando DISPONIVEL) e o motivo, para o log. */
+    public record Conferencia(Situacao situacao, Map<String, Object> produto, String motivo) { }
+
+    private static final java.util.regex.Pattern SHOPEE_URL = java.util.regex.Pattern.compile("/product/(\\d+)/(\\d+)");
+
+    /**
+     * Confere na loja se a oferta guardada ainda existe, antes de reenviar (pedido do usuário em 2026-12-24: quando
+     * acabam os produtos novos, saíam ofertas antigas com o preço da última consulta, sem saber se ainda estavam à
+     * venda). Shopee: consulta o item pela API. Mercado Livre: a página do produto exige login (manda para
+     * "verificação de conta"), então procura o nome na busca do portal de afiliados e acha o mesmo anúncio.
+     * Disponível: grava preço, preço antigo e desconto de agora. Indisponível: tira o produto da ativa (uma busca
+     * normal que o encontrar de novo o reativa). Sem como conferir (erro, loja sem consulta): SEM_CONFIRMAR.
+     */
+    public Conferencia confere(Map<String, Object> p) {
+        String loja = Texto.str(p.get("marketplace"));
+        String ext = Texto.str(p.get("externalId"));
+        Optional<Oferta> achada;
+        try {
+            if ("SHOPEE".equals(loja)) {
+                java.util.regex.Matcher m = SHOPEE_URL.matcher(String.valueOf(p.get("productUrl")));
+                if (!m.find()) return new Conferencia(Situacao.SEM_CONFIRMAR, p, "endereço da Shopee sem o código do produto");
+                achada = shopee.consultaItem(Long.parseLong(m.group(1)), Long.parseLong(m.group(2)));
+            } else if ("MERCADO_LIVRE".equals(loja)) {
+                if (Texto.vazio(ext)) return new Conferencia(Situacao.SEM_CONFIRMAR, p, "produto sem código do Mercado Livre");
+                String nome = nomeParaBusca(Texto.str(p.get("title")));
+                achada = ml.afiliado().procura(nome, null).stream().filter(o -> ext.equals(o.itemId)).findFirst();
+            } else {
+                return new Conferencia(Situacao.SEM_CONFIRMAR, p, Lojas.nome(loja) + " sem consulta de produto");
+            }
+        } catch (RuntimeException e) {
+            return new Conferencia(Situacao.SEM_CONFIRMAR, p, e.getMessage());
+        }
+        String id = (String) p.get("id");
+        if (achada.isEmpty()) {
+            if ("MERCADO_LIVRE".equals(loja)) {
+                // A busca pelo nome traz ~18 anúncios: perfume com muitos vendedores pode não aparecer e ainda estar à
+                // venda (3 de 4 "esgotados" no 1º teste, em 2026-12-24). Não tira da lista: só pula por 24 h.
+                naoAchadas.put(id, System.currentTimeMillis());
+                return new Conferencia(Situacao.NAO_ACHADA, p, "não apareceu na busca do Mercado Livre pelo nome");
+            }
+            db.atualiza("Product", id, new HashMap<>(Map.of("active", false, "updatedAt", Instant.now())));
+            return new Conferencia(Situacao.INDISPONIVEL, p, "a Shopee não tem mais esse produto em oferta");
+        }
+        Oferta o = achada.get();
+        if (o.price == null) return new Conferencia(Situacao.SEM_CONFIRMAR, p, "a loja não informou o preço");
+        Map<String, Object> d = new HashMap<>();
+        d.put("price", o.price); d.put("oldPrice", o.oldPrice); d.put("discountPercent", o.discountPercent);
+        d.put("active", true); d.put("updatedAt", Instant.now());
+        db.atualiza("Product", id, d);
+        return new Conferencia(Situacao.DISPONIVEL, db.um("SELECT * FROM \"Product\" WHERE id = :p0", id).orElse(p), "conferido agora");
+    }
+
+    /** Primeiras palavras do título (até ~60 letras): o nome inteiro, com 200 letras, atrapalha a busca da loja. */
+    static String nomeParaBusca(String titulo) {
+        if (titulo == null) return "";
+        StringBuilder sb = new StringBuilder();
+        // Só letras, números e espaço: um título com "C/3un" fez a busca do portal responder 400 (2026-12-24).
+        String limpo = titulo.replaceAll("[^\\p{L}\\p{N}\\s]", " ");
+        for (String w : limpo.strip().split("\\s+")) {
+            if (sb.length() + w.length() + 1 > 60) break;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(w);
+        }
+        return sb.length() == 0 ? Texto.corta(limpo.strip(), 60) : sb.toString();
+    }
+
     /** Busca e grava/atualiza os produtos do usuário (mesmo externalId atualiza em vez de duplicar). */
     public List<Map<String, Object>> sincroniza(String userId, Map<String, Object> rule, String listId, int page) {
         List<String> marketplaces = lojas(rule);

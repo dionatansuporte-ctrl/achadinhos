@@ -109,8 +109,8 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
       {zapEdit === null
         ? <>
             <div className="sm-zap-txt">
-              {zap ? <><b>Avisos no WhatsApp ligados</b><span>Enviando para <strong>{mostraNumero(zap)}</strong></span></>
-                : <><b>Avisos no WhatsApp</b><span>Receba uma mensagem quando uma loja parar e quando voltar.</span></>}
+              {zap ? <><b>Avisos no WhatsApp ligados</b><span>Enviando só para o <strong>grupo de avisos</strong> (grupo do robô com "Avisos" no nome)</span></>
+                : <><b>Avisos no WhatsApp</b><span>Crie um grupo com "Avisos" no nome, coloque o número do robô e ligue aqui.</span></>}
             </div>
             <div className="sm-zap-btns">
               {zap
@@ -123,7 +123,7 @@ export default function StoreMonitor({ onChange }: { onChange?: (stores: Store[]
             </div>
           </>
         : <form onSubmit={e => { e.preventDefault(); salvarZap(zapEdit); }}>
-            <div className="sm-zap-txt"><b>Seu WhatsApp</b><span>DDD + número. Se o celular for antigo e não chegar, tente sem o 9.</span></div>
+            <div className="sm-zap-txt"><b>Seu WhatsApp</b><span>Só para ligar os avisos: as mensagens vão para o grupo com "Avisos" no nome, nunca para o número.</span></div>
             <div className="sm-zap-field">
               <Phone size={16} />
               <input value={zapEdit} onChange={e => setZapEdit(e.target.value)} placeholder="(44) 99999-8888" inputMode="tel" aria-label="Seu WhatsApp para os avisos" autoFocus />

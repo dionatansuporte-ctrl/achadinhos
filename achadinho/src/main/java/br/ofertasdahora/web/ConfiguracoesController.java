@@ -52,22 +52,16 @@ public class ConfiguracoesController {
         }
         if (d.length() == 10 || d.length() == 11) d = "55" + d;
         if (d.length() < 12 || d.length() > 13) throw ErroHttp.invalido("Número inválido. Use DDD + número, por exemplo (44) 99999-8888.");
-        // A consulta "tem WhatsApp?" da biblioteca às vezes não responde (2026-12-09: estourou os 20 s com o robô
-        // conectado). Aí segue com o número como foi digitado, igual à importação de contatos: o teste mostra se chegou.
-        String jid;
-        boolean conferido = true;
-        try { jid = whatsApp.getObject().resolveTelefone(d, null); }
-        catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) { throw ErroHttp.invalido("O WhatsApp do robô não está conectado agora. Conecte em Canais e tente de novo."); }
-        catch (Exception e) { jid = br.ofertasdahora.whatsapp.WhatsApp.formatoProvavelBr(d) + "@s.whatsapp.net"; conferido = false; }
-        if (jid == null) throw ErroHttp.invalido("Esse número não tem WhatsApp. Confira o DDD e os dígitos.");
-        cfg.salva(Map.of("ALERT_WHATSAPP", jid.replaceAll("@.*", "")), u.id());
+        // Desde 2026-12-24 nada vai para o número (só para o grupo de avisos): ele só liga/desliga os avisos, então
+        // não precisa mais conferir no WhatsApp (a consulta demorava até 20 s e muitas vezes não respondia).
+        cfg.salva(Map.of("ALERT_WHATSAPP", d), u.id());
         Map<String, Object> r = monitorLojas(req);
+        // Os avisos saem só no grupo de avisos (pedido do usuário em 2026-12-24), o teste também.
         try {
-            whatsApp.getObject().enviaTexto(jid, "✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô de Ofertas 2.0_", null, null);
-            r.put("message", conferido ? "Número salvo! Mandei uma mensagem de teste para ele."
-                    : "Número salvo e mensagem de teste enviada. O WhatsApp não confirmou o número a tempo: se o teste não chegar em 1 minuto, me avise.");
+            monitor.enviaZap("✅ Tudo certo! A partir de agora, quando alguma loja parar de enviar ofertas, eu te aviso por aqui. E quando voltar ao normal também. 😉\n\n_Robô de Ofertas 2.0_", u.id());
+            r.put("message", "Avisos ligados! Mandei uma mensagem de teste no grupo de avisos.");
         } catch (Exception e) {
-            r.put("message", "Número salvo, mas a mensagem de teste não saiu: " + e.getMessage());
+            r.put("message", "Avisos ligados, mas a mensagem de teste não saiu: " + e.getMessage());
         }
         return r;
     }

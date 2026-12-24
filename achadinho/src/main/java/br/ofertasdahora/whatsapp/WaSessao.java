@@ -138,7 +138,8 @@ public class WaSessao {
                     LinkedWhatsAppClientBuilder.Options.Web o = WhatsAppClient.builder().linkedApi()
                             .webClient(LinkedWhatsAppStoreFactory.persistent(dir))
                             .loadLatestOrCreateConnection()
-                            .discardHistory();
+                            .discardHistory()
+                            .errorHandler(new WaErros(principal() ? "" : " " + id));
                     LinkedWhatsAppClient novo = o.unregistered(leitorQr());
                     ouvintes(novo);
                     cliente = novo;

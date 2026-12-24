@@ -255,30 +255,19 @@ public class MonitorLojas {
     }
 
     /**
-     * Manda uma mensagem ao número dos avisos (ALERT_WHATSAPP) e devolve o número usado. Confere antes o formato certo
-     * (com ou sem o nono dígito): o WhatsApp recusa em silêncio o formato errado (2026-12-09: salvo com o 9, conta
-     * registrada sem ele, nenhum aviso chegou). Se achar outro formato, salva o novo. Usado pelo vigia e pelo botão "Testar".
+     * Manda o aviso SÓ no grupo de avisos (pedido do usuário em 2026-12-24: "somente para grupo e não para número";
+     * no privado o celular mostrava "Aguardando mensagem"). O grupo é o do robô com "aviso" no nome. O número salvo em
+     * ALERT_WHATSAPP só liga/desliga os avisos. Sem o grupo, dá erro (o AvisoZap tenta de novo por até 6 h).
+     * Devolve o número salvo. Usado pelo vigia, pelo AvisoZap e pelo botão "Testar".
      */
     public String enviaZap(String texto, String userId) throws Exception {
         String zap = cfg.get("ALERT_WHATSAPP");
-        if (zap == null || zap.isBlank()) throw new IllegalStateException("Nenhum número cadastrado para os avisos.");
-        String num = zap.replaceAll("@.*", "");
-        try {
-            String real = whatsApp.getObject().resolveTelefone(num, null);
-            if (real != null && !real.replaceAll("@.*", "").equals(num)) {
-                log.warn("[monitor] número dos avisos corrigido de {} para {}", num, real.replaceAll("@.*", ""));
-                num = real.replaceAll("@.*", "");
-                cfg.salva(Map.of("ALERT_WHATSAPP", num), userId);
-            }
-        } catch (br.ofertasdahora.whatsapp.WaSessao.NaoConectado e) { throw e; }
-        catch (Exception e) {
-            // Conferência não respondeu: usa o formato mais provável (DDD 31+ sem o 9) e salva.
-            String provavel = br.ofertasdahora.whatsapp.WhatsApp.formatoProvavelBr(num);
-            log.warn("[monitor] não conferiu o número dos avisos ({}); usando {}", e.getMessage(), provavel);
-            if (!provavel.equals(num)) { num = provavel; cfg.salva(Map.of("ALERT_WHATSAPP", num), userId); }
-        }
-        whatsApp.getObject().enviaTexto(num + "@s.whatsapp.net", texto, null, null);
-        return num;
+        if (zap == null || zap.isBlank()) throw new IllegalStateException("Os avisos no WhatsApp estão desligados.");
+        String grupo = whatsApp.getObject().grupoDeAvisos();
+        if (grupo == null) throw new IllegalStateException("Não achei o grupo de avisos: crie no WhatsApp um grupo com \"Avisos\" no nome e adicione o número do robô.");
+        whatsApp.getObject().enviaTexto(grupo, texto, null, null);
+        log.info("[monitor] aviso enviado no grupo \"{}\".", whatsApp.getObject().nomeGrupo(grupo));
+        return zap.replaceAll("@.*", "");
     }
 
     private void vigiaUsuario(String userId, String para, String nomeUsuario) {

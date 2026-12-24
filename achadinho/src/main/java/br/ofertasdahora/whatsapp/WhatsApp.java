@@ -298,6 +298,32 @@ public class WhatsApp {
 
     public String nomeGrupo(String id) { return nomesGrupos.get(id); }
 
+    private volatile long gruposAvisoLidosEm = 0;
+
+    /**
+     * Grupo dos avisos do monitor (2026-12-24, escolha do usuário): os avisos no privado chegavam como "Aguardando
+     * mensagem" no celular, e os grupos funcionam. O robô usa o grupo em que está com "aviso" no nome (ex.: "Avisos do
+     * Robô"); sem ele, null (o aviso vai no privado, como antes). Grupo novo aparece em até 5 min (relê a lista).
+     */
+    public String grupoDeAvisos() {
+        String id = achaGrupoDeAvisos();
+        long agora = System.currentTimeMillis();
+        if (id == null && agora - gruposAvisoLidosEm > 5 * 60_000L) {
+            gruposAvisoLidosEm = agora;
+            try { grupos(); } catch (RuntimeException ignorado) { }
+            id = achaGrupoDeAvisos();
+        }
+        return id;
+    }
+
+    private String achaGrupoDeAvisos() {
+        Set<String> meus = new HashSet<>();
+        for (WaSessao s : conectadas()) meus.addAll(s.grupos);
+        return nomesGrupos.entrySet().stream()
+                .filter(e -> meus.contains(e.getKey()) && Texto.fold(e.getValue()).contains("aviso"))
+                .map(Map.Entry::getKey).sorted().findFirst().orElse(null);
+    }
+
     public record Membro(String jid, String phone, boolean admin) {}
 
     /** Telefone do membro: direto do endereço ou, se vier como @lid, pela tabela de equivalência da conta. */
@@ -521,6 +547,45 @@ public class WhatsApp {
         return Jid.of(jid.contains("@") ? jid : jid.replaceAll("\\D", "") + "@s.whatsapp.net");
     }
 
+    /**
+     * Destino de envio. Conversa privada vai pelo endereço @lid quando a conta conhece a equivalência (2026-12-24:
+     * os avisos para o número de telefone chegavam como "Aguardando mensagem" no celular, que já usa @lid nas
+     * conversas privadas). Se a conta não conhece, pergunta ao WhatsApp (consulta "lid" do usync) e guarda.
+     * Grupo, canal e telefone sem @lid ficam como vieram.
+     */
+    private static Jid destino(LinkedWhatsAppClient api, String jid) {
+        Jid to = destino(jid);
+        if (!to.hasUserServer()) return to;
+        Jid fone = to.withoutData();
+        Jid guardado = lidPorTelefone.get(fone.user());
+        if (guardado != null) return guardado;
+        try {
+            Optional<Jid> lid = api.store().contactStore().findLidByPhone(fone);
+            if (lid.isPresent()) return lid.get().withoutData();
+        } catch (RuntimeException ignorado) { }
+        try {
+            var consulta = com.github.auties00.cobalt.wire.stanza.usync.UsyncQuery.ofLid()
+                    .withUser(com.github.auties00.cobalt.wire.stanza.usync.UsyncUser.byPhoneJid(fone));
+            var res = comPrazo(() -> api.sendNode(consulta), 20);
+            for (var u : res.users()) {
+                Optional<Jid> lid = u.getProtocolResult(com.github.auties00.cobalt.wire.stanza.usync.protocol.UsyncLidProtocol.NAME)
+                        .filter(r -> r instanceof com.github.auties00.cobalt.wire.stanza.usync.result.LidResult)
+                        .flatMap(r -> ((com.github.auties00.cobalt.wire.stanza.usync.result.LidResult) r).lid());
+                if (lid.isPresent() && lid.get().hasLidServer()) {
+                    Jid l = lid.get().withoutData();
+                    lidPorTelefone.put(fone.user(), l);
+                    return l;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[whatsapp] não consegui descobrir o @lid de +{}: {}", fone.user(), e.getMessage());
+        }
+        return to;
+    }
+
+    /** @lid descoberto pela consulta ao WhatsApp, por telefone (a conta nem sempre guarda a equivalência). */
+    private static final Map<String, Jid> lidPorTelefone = new ConcurrentHashMap<>();
+
     // NUNCA usar api.uploadMedia: a subida de foto passa pelo FFmpeg nativo da biblioteca e derrubou o Java
     // inteiro em 2026-11-05 (EXCEPTION_ACCESS_VIOLATION em cobalt-native.dll). Oferta com foto vai como cartão.
 
@@ -538,7 +603,8 @@ public class WhatsApp {
     public void enviaTexto(String jid, String texto, String imageUrl, String via) throws Exception {
         WaSessao s = via(jid, via);
         LinkedWhatsAppClient api = s.api();
-        Jid to = destino(jid);
+        Jid to = destino(api, jid);
+        if (destino(jid).hasUserServer()) s.log("Mensagem privada para +" + nu(jid) + (to.hasLidServer() ? " pelo endereço @lid." : " pelo telefone (a conta ainda não conhece o @lid desse número)."));
         String link = primeiroLink(texto);
         if (jid.endsWith("@newsletter") && imageUrl != null && imageUrl.matches("(?i)^https?://.*")) {
             if (enviaFotoCanal(s, api, jid, texto, imageUrl)) return;
@@ -576,7 +642,7 @@ public class WhatsApp {
             catch (Exception e) { s.log("Cartão sem foto (não consegui preparar a imagem): " + e.getMessage()); }
         }
         ExtendedTextMessage msg = b.build();
-        enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(msg)), 60);
+        enviaComPrazo(() -> api.sendMessage(destino(api, jid), LinkedMessageContainer.of(msg)), 60);
     }
 
     /**
@@ -674,7 +740,7 @@ public class WhatsApp {
                 log.warn("[cartão] imagem grande não subiu para {}: {}", jid, e.toString());
             }
         }
-        enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(msg)), 60);
+        enviaComPrazo(() -> api.sendMessage(destino(api, jid), LinkedMessageContainer.of(msg)), 60);
     }
 
     /**
@@ -715,7 +781,7 @@ public class WhatsApp {
             return false;
         }
         final ImageMessage pronta = img;
-        enviaComPrazo(() -> api.sendMessage(destino(jid), LinkedMessageContainer.of(pronta)), 60);
+        enviaComPrazo(() -> api.sendMessage(destino(api, jid), LinkedMessageContainer.of(pronta)), 60);
         return true;
     }
 
@@ -1017,6 +1083,16 @@ public class WhatsApp {
     public record Movimento(String groupId, String member, String kind, Instant at) {}
 
     public void aoMovimentoDeGrupo(Consumer<Movimento> c) { ouvintesGrupo.add(c); }
+
+    /** Telefone de um membro (vem como telefone ou @lid); null se nenhuma conta conectada souber. */
+    public String telefoneDoMembro(String jid) {
+        Jid j;
+        try { j = Jid.of(jid); } catch (RuntimeException e) { return null; }
+        for (WaSessao s : conectadas()) {
+            try { String t = telefone(s.api(), j); if (t != null) return t; } catch (Exception ignorado) { }
+        }
+        return null;
+    }
 
     /** Sessão por id (para quem precisa do cliente direto). */
     public WaSessao sessaoPorId(String id) { return sessoes.get(id); }
